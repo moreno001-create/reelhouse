@@ -5,6 +5,7 @@ const $ = id => document.getElementById(id)
 const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 let me = {}, free = 0, trashDays = 14, sort = localStorage.sort || 'new', watching = null
+let clicked = false // a click on a video is being handled: it plays by itself
 
 async function api(method, path, body) {
   let r
@@ -349,14 +350,29 @@ function streamsPanel(v) {
   if (Math.min(v.result.width, v.result.height) <= 480) return ''
   return [head, h('p', { class: s.error ? 'error' : 'quiet' }, s.error || 'It plays in one quality, whatever the connection.'), mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => makeStreams(v) }, 'Make qualities for streaming')) : '']
 }
+// showNext fills the list beside the player: the other videos, newest first, going on from the one that's open, so each
+// click moves on to one not seen yet.
+function showNext() {
+  const w = watching, all = [...videos.values()].filter(v => v.result && !v.deleted || v.id === w.id).sort((a, b) => b.added.localeCompare(a.added))
+  const here = all.findIndex(v => v.id === w.id), list = [...all.slice(here + 1), ...all.slice(0, here)].slice(0, 30)
+  const now = JSON.stringify(list.map(v => [v.id, v.title, v.picture, v.private, !!v.share]))
+  if (now === w.nextShown) return
+  w.nextShown = now
+  w.next.hidden = !list.length
+  w.next.replaceChildren(h('h2', {}, 'More videos'), ...list.map(v => h('article', {}, shot(v), h('div', {}, h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
+    h('p', {}, [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
+}
+
 function watch(v) {
   if (watching?.id !== v.id) {
     leave()
-    watching = { id: v.id, screen: h('div', { class: 'screen' }), quality: h('div', { class: 'quality', hidden: true }), head: h('div', { class: 'head' }), about: h('p', { class: 'about' }), state: h('div', { class: 'panel' }), streamsBox: h('section', { class: 'panel' }), facts: h('section', { class: 'panel' }) }
-    $('view').replaceChildren(h('div', { class: 'watch' }, watching.screen, watching.quality, watching.head, watching.about, watching.state, watching.streamsBox, watching.facts))
+    watching = { id: v.id, screen: h('div', { class: 'screen' }), quality: h('div', { class: 'quality', hidden: true }), head: h('div', { class: 'head' }), about: h('p', { class: 'about' }), state: h('div', { class: 'panel' }), streamsBox: h('section', { class: 'panel' }), facts: h('section', { class: 'panel' }), next: h('aside', { class: 'next', 'aria-label': 'More videos' }) }
+    $('view').replaceChildren(h('div', { class: 'watch' }, h('div', { class: 'part' }, watching.screen, watching.quality, watching.head, watching.about), watching.next,
+      h('div', { class: 'part more' }, watching.state, watching.streamsBox, watching.facts)))
   }
   const w = watching
   document.title = `${v.title} · Reelhouse`
+  showNext()
 
   // The player stays as it is while other things about the video change.
   const plays = v.result && !v.deleted ? `${v.id} ${v.result.size} ${v.took}` : ''
@@ -367,7 +383,7 @@ function watch(v) {
     const at = plays === w.plays && w.player ? w.player.currentTime : 0 // the same video, played another way: go on there
     w.plays = plays
     w.streams = plays && streams
-    if (plays) play(w, v, `/media/${v.id}`, at)
+    if (plays) play(w, v, `/media/${v.id}`, at, clicked)
     else {
       w.hls?.destroy(); w.hls = null
       w.quality.hidden = true
@@ -491,7 +507,7 @@ function listen() {
     videos.set(v.id, v)
     if (was && was.status !== 'ready' && v.status === 'ready' && v.owner === me.name) toast(`“${v.title}” is ready to watch.`)
     showWork()
-    if (!watching || watching.id === v.id) render()
+    if (!watching || watching.id === v.id) render(); else showNext()
   })
   es.addEventListener('progress', e => {
     const { id, progress } = JSON.parse(e.data), v = videos.get(id)
@@ -524,7 +540,18 @@ $('signin').onclick = signIn
 $('upload').onclick = () => $('files').click()
 $('files').onchange = e => { choose(e.target.files); e.target.value = '' }
 $('search').oninput = () => { if (location.hash.startsWith('#/v/')) location.hash = '#/'; else render() }
-addEventListener('hashchange', () => { showWork(); render(); scrollTo(0, 0) })
+const moved = () => { showWork(); render(); scrollTo(0, 0) }
+addEventListener('hashchange', moved)
+// A click on a video opens it during the click itself, not after it as following the link would: Safari only lets a video
+// start by itself then.
+addEventListener('click', e => {
+  const a = e.target.closest?.('a[href^="#/v/"]')
+  if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  e.preventDefault()
+  if (a.hash !== location.hash) history.pushState(null, '', a.hash)
+  clicked = true
+  try { moved() } finally { clicked = false }
+})
 addEventListener('beforeunload', e => { if ([...uploads.values()].some(u => u.state === 'sending' || u.state === 'waiting')) e.preventDefault() })
 let over = 0
 const hasFiles = e => !me.guest && e.dataTransfer?.types.includes('Files')

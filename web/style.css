@@ -55,7 +55,20 @@ main { max-width: 1400px; margin: 0 auto; padding: 24px 20px 60px; }
 .empty { padding: 70px 20px; text-align: center; border: 2px dashed var(--line); border-radius: 14px; }
 .empty h1 { margin-bottom: 8px; } .empty button { margin-top: 18px; }
 
-.watch { max-width: 1080px; margin: 0 auto; display: grid; gap: 18px; }
+.watch { max-width: 1080px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px 24px; }
+.part { display: grid; gap: 18px; align-content: start; min-width: 0; }
+.next { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.next h2 { font-size: 1.05rem; }
+.next article { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 12px; }
+.next .shot { border-radius: 8px; } .next .shot .time { right: 5px; bottom: 5px; }
+.next h3 { font-size: .95rem; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.next h3 a { text-decoration: none; } .next h3 a:hover { text-decoration: underline; }
+.next p { font-size: .85rem; color: var(--soft); }
+@media (min-width: 1000px) {
+  .watch:has(.next:not([hidden])) { max-width: none; grid-template-columns: minmax(0, 1fr) 350px; grid-template-rows: auto 1fr; }
+  .next { grid-column: 2; grid-row: 1 / 3; }
+}
+@media (max-width: 999px) { .next article:nth-of-type(n+7) { display: none; } }
 .screen { background: #000; border-radius: 12px; overflow: hidden; display: grid; place-items: center; min-height: 240px; color: #dfe7ee; }
 .screen video { width: 100%; max-height: 74vh; display: block; }
 .screen p { padding: 40px 24px; text-align: center; }

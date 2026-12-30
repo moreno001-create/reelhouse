@@ -25,8 +25,9 @@ export const qualityName = q => { const n = Math.min(q.width, q.height); return 
 const whole = (v, at) => `${at}/video.mp4?v=${encodeURIComponent(v.took)}`
 
 // play makes a player for a video in w: {screen, quality} are where it and the choice of quality go. It goes on at from,
-// or where this browser last left the video.
-export function play(w, v, at, from) {
+// or where this browser last left the video. With start it plays by itself (when the browser lets it; otherwise it waits
+// for the play button, as without).
+export function play(w, v, at, from, start) {
   const key = 'at-' + v.id
   w.hls?.destroy(); w.hls = null
   w.quality.replaceChildren(); w.quality.hidden = true
@@ -36,6 +37,10 @@ export function play(w, v, at, from) {
   player.addEventListener('ended', () => localStorage.removeItem(key))
   w.screen.replaceChildren(player)
   if (v.streams?.status === 'ready') stream(w, v, player, at); else player.src = whole(v, at)
+  if (!start) return
+  const begin = () => { if (player.paused && !player.played.length) player.play().catch(() => {}) }
+  player.addEventListener('loadedmetadata', begin, { once: true })
+  if (player.src) begin() // at once: Safari only allows it during the click
 }
 
 // goTo changes what the player plays, at the same moment of the video.
