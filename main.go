@@ -1,0 +1,55 @@
+// Reelhouse is a household's own video site: upload a video, watch it being converted so that it plays everywhere, and
+// keep, edit or delete it.
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+var version = "dev"
+
+func env(name string, or int) int {
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n >= 0 {
+		return n
+	}
+	return or
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+	if !findFilters() {
+		log.Print("ffmpeg has no zscale filter: HDR videos will look paler")
+	}
+	// Two thirds of the processor at most: the server has other things to do.
+	threads := env("REELHOUSE_THREADS", max(1, runtime.NumCPU()*2/3))
+	lib, err := OpenLibrary(cmp.Or(os.Getenv("REELHOUSE_DATA"), "data"), threads, int64(env("REELHOUSE_KEEP_FREE_GB", 20))<<30)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	finished := make(chan struct{})
+	go func() { lib.Run(ctx); close(finished) }()
+	s := &Server{lib: lib, dev: os.Getenv("REELHOUSE_DEV_USER")}
+	srv := &http.Server{Addr: cmp.Or(os.Getenv("REELHOUSE_ADDR"), ":8080"), Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		<-finished
+		_ = srv.Close()
+	}()
+	log.Printf("Reelhouse %s on %s, converting with %d threads", version, srv.Addr, threads)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-finished
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Reelhouse</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><img src="/icon.svg" alt="" width="32" height="32"><span>Reelhouse</span></a>
+  <input id="search" type="search" placeholder="Search videos" aria-label="Search videos" autocomplete="off">
+  <nav><a href="#/trash" id="trashlink">Trash</a></nav>
+  <button id="upload" class="main">Upload</button>
+  <input id="files" type="file" accept="video/*,.mkv,.avi,.mts,.m2ts,.ts,.wmv,.flv,.mxf,.vob,.3gp" multiple hidden>
+</header>
+<div id="offline" class="offline" role="status" hidden>Not connected to the server. Trying again…</div>
+<section id="work" class="work" aria-label="Uploads and conversions" hidden></section>
+<main id="view"><p class="quiet">Loading…</p></main>
+<div id="drop" class="drop" hidden><p>Drop videos to upload them</p></div>
+<dialog id="dialog"></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript>Reelhouse needs JavaScript.</noscript>
+</body>
+</html>
