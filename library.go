@@ -25,8 +25,8 @@ const (
 	Failed     = "failed"
 )
 
-// Video is one video: its folder (videos/<id>) holds video.json, source (what was uploaded), video.mp4 (what plays) and
-// picture.jpg.
+// Video is one video: its folder (videos/<id>) holds video.json, source (what was uploaded), video.mp4 (what plays),
+// picture.jpg, and hls (the same in several qualities).
 type Video struct {
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
@@ -38,18 +38,21 @@ type Video struct {
 	Recorded    *time.Time `json:"recorded,omitempty"`
 	Status      string     `json:"status"`
 	Error       string     `json:"error,omitempty"`
-	MaxShort    int        `json:"maxShort"`   // 1080 for "at most 1080p", 0 to keep its size
-	KeepSource  bool       `json:"keepSource"` // keep the uploaded file after converting
-	HasSource   bool       `json:"hasSource"`  // the uploaded file is still there
-	Picture     int        `json:"picture"`    // 0 without one; changes when the picture does
-	OwnPicture  bool       `json:"ownPicture"` // someone chose the picture
-	Source      *Info      `json:"source"`     // the uploaded file
-	Result      *Info      `json:"result"`     // the one that plays
-	Plan        *Plan      `json:"plan"`       // what is (or was) done to it
-	Took        float64    `json:"took"`       // seconds of converting
-	Deleted     *time.Time `json:"deleted"`    // in the trash since then
-	Progress    *Progress  `json:"progress"`   // while converting
-	Place       int        `json:"place"`      // in the queue, from 1
+	MaxShort    int        `json:"maxShort"`        // 1080 for "at most 1080p", 0 to keep its size
+	Private     bool       `json:"private"`         // only for people with an account, also when the site is open to anyone
+	Share       *Share     `json:"share,omitempty"` // the link that opens it without one
+	KeepSource  bool       `json:"keepSource"`      // keep the uploaded file after converting
+	HasSource   bool       `json:"hasSource"`       // the uploaded file is still there
+	Picture     int        `json:"picture"`         // 0 without one; changes when the picture does
+	OwnPicture  bool       `json:"ownPicture"`      // someone chose the picture
+	Source      *Info      `json:"source"`          // the uploaded file
+	Result      *Info      `json:"result"`          // the one that plays
+	Plan        *Plan      `json:"plan"`            // what is (or was) done to it
+	Took        float64    `json:"took"`            // seconds of converting
+	Streams     *Streams   `json:"streams"`         // the same in several qualities
+	Deleted     *time.Time `json:"deleted"`         // in the trash since then
+	Progress    *Progress  `json:"progress"`        // while converting
+	Place       int        `json:"place"`           // in the queue, from 1
 }
 
 // Library is all the videos, in memory, each saved in its own folder.
@@ -64,8 +67,13 @@ type Library struct {
 	wake     chan struct{}
 	stopping map[string]context.CancelFunc // the conversions under way
 	uploads  map[string]*Upload
-	events   *Events
-	checks   chan struct{} // how many files are looked at at once
+
+	streamQueue []string
+	streamWake  chan struct{}
+	streaming   *streamJob // the one under way
+
+	events *Events
+	checks chan struct{} // how many files are looked at at once
 }
 
 const trashDays = 14
@@ -76,7 +84,7 @@ func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
 func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
-		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, events: NewEvents(), checks: make(chan struct{}, 2)}
+		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2)}
 	for _, d := range []string{"videos", "uploads"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
 			return nil, err
@@ -107,6 +115,11 @@ func (l *Library) path(id, file string) string { return filepath.Join(l.dir, "vi
 func (l *Library) save(v *Video) {
 	c := *v
 	c.Progress, c.Place = nil, 0
+	if c.Streams != nil && c.Streams.Progress != nil {
+		st := *c.Streams
+		st.Progress = nil
+		c.Streams = &st
+	}
 	if err := writeJSONFile(l.path(v.ID, "video.json"), c); err != nil {
 		log.Printf("Saving %s: %v", v.ID, err)
 	}
@@ -134,7 +147,18 @@ func (l *Library) view(v *Video) Video {
 // changed saves a video and tells the open pages (called with the lock held).
 func (l *Library) changed(v *Video) {
 	l.save(v)
-	l.events.Send("video", l.view(v))
+	l.tell(v)
+}
+
+// tell tells the open pages about a video, each what its viewer may know (called with the lock held).
+func (l *Library) tell(v *Video) {
+	c := l.view(v)
+	l.events.SendEach("video", func(p Person) any {
+		if x := c.viewFor(p); x != nil {
+			return x
+		}
+		return nil
+	}, map[string]string{"id": c.ID})
 }
 
 func (l *Library) List() []Video {
@@ -245,6 +269,7 @@ func (l *Library) enqueue(v *Video) {
 
 // unqueue takes a video out of the queue, or stops its conversion (called with the lock held).
 func (l *Library) unqueue(id string) {
+	l.pauseStreams(id)
 	l.queue = slices.DeleteFunc(l.queue, func(x string) bool { return x == id })
 	if stop := l.stopping[id]; stop != nil {
 		stop()
@@ -255,7 +280,7 @@ func (l *Library) unqueue(id string) {
 func (l *Library) tellQueue() {
 	for _, id := range l.queue {
 		if v := l.videos[id]; v != nil {
-			l.events.Send("video", l.view(v))
+			l.tell(v)
 		}
 	}
 }
@@ -392,6 +417,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 			_ = os.Remove(src)
 			v.HasSource = false
 		}
+		l.wantStreams(v)
 	}
 	if v.Status == Failed && v.Result != nil {
 		v.Status = Ready // it was being converted again: the earlier result still plays
@@ -411,6 +437,9 @@ func (l *Library) Trash(id string, in bool) (Video, error) {
 				} else {
 					l.enqueue(v)
 				}
+			}
+			if v.Status == Ready && (v.Streams == nil || v.Streams.Status == Queued || v.Streams.Status == Making) {
+				l.wantStreams(v) // it was cut off by the trash
 			}
 			return nil
 		}

@@ -26,6 +26,9 @@ type Person struct {
 	Name  string `json:"name"`
 	Shown string `json:"shown"`
 	Admin bool   `json:"admin"`
+	// Guest is anyone without an account. Public says the site is open to them.
+	Guest  bool `json:"guest"`
+	Public bool `json:"public"`
 }
 
 type Server struct {
@@ -33,7 +36,7 @@ type Server struct {
 	dev string // for trying it without Homeport: "name" or "name:admins"
 }
 
-func (s *Server) person(r *http.Request) (Person, bool) {
+func (s *Server) person(r *http.Request) Person {
 	name, groups, shown := r.Header.Get("Remote-User"), r.Header.Get("Remote-Groups"), r.Header.Get("Remote-Name")
 	if name == "" && s.dev != "" {
 		name, groups, _ = strings.Cut(s.dev, ":")
@@ -41,7 +44,9 @@ func (s *Server) person(r *http.Request) (Person, bool) {
 	if shown == "" {
 		shown = name
 	}
-	return Person{Name: name, Shown: shown, Admin: slices.Contains(strings.Split(groups, ","), "admins")}, name != ""
+	p := Person{Name: name, Shown: shown, Guest: name == "", Public: r.Header.Get("Remote-Access") == "public"}
+	p.Admin = !p.Guest && slices.Contains(strings.Split(groups, ","), "admins")
+	return p
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, p Person) error
@@ -54,11 +59,13 @@ type problem struct {
 
 func (p problem) Error() string { return p.text }
 
-func (s *Server) handle(h handler) http.HandlerFunc {
+// handle handles what needs an account; with open, guests may ask too when the site is open to anyone, and h gives them
+// only what they may see.
+func (s *Server) handle(h handler, open bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, ok := s.person(r)
-		if !ok {
-			reply(w, http.StatusUnauthorized, map[string]string{"error": "Open Reelhouse at its Homeport address, and sign in there."})
+		p := s.person(r)
+		if p.Guest && !(open && p.Public) {
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "Sign in with your Homeport account first."})
 			return
 		}
 		// Another site's page can't add this header, so it can't change anything here in someone's name.
@@ -96,9 +103,16 @@ func read(w http.ResponseWriter, r *http.Request, v any) error {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	on := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h)) }
-	on("GET /api/all", s.all)
-	on("GET /api/events", func(w http.ResponseWriter, r *http.Request, _ Person) error { s.lib.events.ServeHTTP(w, r); return nil })
+	on := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h, false)) }
+	open := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h, true)) }
+	open("GET /api/all", s.all)
+	open("GET /api/events", func(w http.ResponseWriter, r *http.Request, p Person) error { s.lib.events.Serve(w, r, p); return nil })
+	open("GET /media/{id}/hls/{version}/{file}", s.stream)
+	open("GET /media/{id}/video.mp4", s.video)
+	open("GET /media/{id}/picture.jpg", s.pictureFile)
+	s.sharing(mux)
+	on("POST /api/videos/{id}/share", s.share)
+	on("DELETE /api/videos/{id}/share", s.changeOne(s.unshare))
 	on("POST /api/uploads", s.startUpload)
 	on("GET /api/uploads/{id}", s.uploadState)
 	on("PUT /api/uploads/{id}", s.piece)
@@ -111,9 +125,9 @@ func (s *Server) Handler() http.Handler {
 	on("POST /api/videos/{id}/convert", s.convertAgain)
 	on("DELETE /api/videos/{id}/source", s.changeOne(s.dropSource))
 	on("POST /api/videos/{id}/picture", s.setPicture)
-	on("GET /media/{id}/video.mp4", s.video)
+	on("POST /api/videos/{id}/streams", s.changeOne(s.makeQualities))
+	on("DELETE /api/videos/{id}/streams", s.changeOne(s.removeQualities))
 	on("GET /media/{id}/source", s.source)
-	on("GET /media/{id}/picture.jpg", s.pictureFile)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /", s.page)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +157,10 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
 		p = "web/index.html"
 	}
+	s.asset(w, r, p)
+}
+
+func (s *Server) asset(w http.ResponseWriter, r *http.Request, p string) {
 	b, err := web.ReadFile(p)
 	if err != nil {
 		http.NotFound(w, r)
@@ -159,7 +177,17 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": s.lib.List(), "uploads": s.lib.UploadsOf(p.Name),
+	videos := []*Video{}
+	for _, v := range s.lib.List() {
+		if x := v.viewFor(p); x != nil {
+			videos = append(videos, x)
+		}
+	}
+	if p.Guest {
+		reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "trashDays": trashDays})
+		return nil
+	}
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "uploads": s.lib.UploadsOf(p.Name),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
@@ -174,7 +202,7 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) e
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
-	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource,
+	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private,
 		Owner: p.Name, OwnerName: p.Shown}
 	if err := s.lib.StartUpload(u); err != nil {
 		return err
@@ -279,7 +307,10 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, p Person) error {
 	if err != nil {
 		return err
 	}
-	var in struct{ Title, Description *string }
+	var in struct {
+		Title, Description *string
+		Private            *bool
+	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
@@ -290,6 +321,9 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, p Person) error {
 				return errors.New("give it a title")
 			}
 			v.Title = t
+		}
+		if in.Private != nil {
+			v.Private = *in.Private
 		}
 		if in.Description != nil {
 			v.Description = strings.TrimSpace(clip(*in.Description, 5000))
@@ -322,13 +356,16 @@ func (s *Server) stop(id string) (Video, error) {
 	return s.lib.Change(id, func(v *Video) error {
 		switch v.Status {
 		case Queued:
-			s.lib.unqueue(id)
+			s.lib.queue = slices.DeleteFunc(s.lib.queue, func(x string) bool { return x == id })
 			v.Status, v.Error = Failed, "Converting was stopped."
 			if v.Result != nil {
 				v.Status, v.Error = Ready, ""
 			}
 		case Converting:
-			s.lib.unqueue(id) // the conversion itself says it was stopped
+			if stop := s.lib.stopping[id]; stop != nil {
+				stop()
+			}
+			// the conversion itself says it was stopped
 		default:
 			return errors.New("it isn't being converted")
 		}
@@ -430,9 +467,9 @@ func attach(w http.ResponseWriter, name string) {
 	}, name)}))
 }
 
-func (s *Server) video(w http.ResponseWriter, r *http.Request, _ Person) error {
-	v, ok := s.lib.Get(r.PathValue("id"))
-	if !ok || v.Result == nil {
+func (s *Server) video(w http.ResponseWriter, r *http.Request, p Person) error {
+	v, err := s.watchable(r, p)
+	if err != nil || v.Result == nil {
 		return errNotFound
 	}
 	if r.URL.Query().Has("download") {
@@ -456,9 +493,9 @@ func (s *Server) source(w http.ResponseWriter, r *http.Request, p Person) error 
 	return s.file(w, r, v.ID, "source", "application/octet-stream")
 }
 
-func (s *Server) pictureFile(w http.ResponseWriter, r *http.Request, _ Person) error {
-	v, ok := s.lib.Get(r.PathValue("id"))
-	if !ok {
+func (s *Server) pictureFile(w http.ResponseWriter, r *http.Request, p Person) error {
+	v, err := s.watchable(r, p)
+	if err != nil {
 		return errNotFound
 	}
 	w.Header().Set("Cache-Control", "private, max-age=31536000") // its address changes when it does

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -39,7 +40,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan struct{})
-	go func() { lib.Run(ctx); close(finished) }()
+	go func() {
+		var both sync.WaitGroup
+		both.Go(func() { lib.Run(ctx) })
+		both.Go(func() { lib.RunStreams(ctx) })
+		both.Wait()
+		close(finished)
+	}()
 	s := &Server{lib: lib, dev: os.Getenv("REELHOUSE_DEV_USER")}
 	srv := &http.Server{Addr: cmp.Or(os.Getenv("REELHOUSE_ADDR"), ":8080"), Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

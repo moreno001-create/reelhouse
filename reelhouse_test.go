@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,7 +31,13 @@ func open(t *testing.T, dir string) (*site, func()) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { lib.Run(ctx); close(done) }()
+	go func() {
+		var both sync.WaitGroup
+		both.Go(func() { lib.Run(ctx) })
+		both.Go(func() { lib.RunStreams(ctx) })
+		both.Wait()
+		close(done)
+	}()
 	end := func() { stop(); <-done }
 	return &site{t, lib, (&Server{lib: lib}).Handler()}, end
 }
@@ -98,6 +105,7 @@ func clipOf(t *testing.T, name string, args ...string) []byte {
 }
 
 func TestConversions(t *testing.T) {
+	t.Parallel()
 	s, end := open(t, t.TempDir())
 	defer end()
 	short := []string{"-t", "2"}
@@ -191,6 +199,7 @@ type broken struct{}
 func (broken) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestRestartStopAndTrash(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	long := clipOf(t, "long.mp4", "-t", "40", "-vf", "scale=1920:1080", "-c:v", "mpeg4", "-q:v", "3")
 	s, end := open(t, dir)
@@ -273,5 +282,233 @@ func TestDoors(t *testing.T) {
 	s.lib.minFree = 1 << 60
 	if c := s.do("alice", "POST", "/api/uploads", []byte(`{"name":"a","size":1}`), nil); c != 400 {
 		t.Fatal("no room", c)
+	}
+}
+
+func streamed(v Video) bool {
+	return v.Status == Ready && v.Streams != nil && v.Streams.Status != Queued && v.Streams.Status != Making
+}
+
+func TestStreams(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s, end := open(t, dir)
+	// A copied video, whose own key frames (every 3 seconds) decide where the pieces start.
+	b := clipOf(t, "a.mp4", "-t", "13", "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "90", "-pix_fmt", "yuv420p", "-c:a", "mp3")
+	id := s.upload("alice", "a.mp4", b, "")
+	v := s.until(id, streamed)
+	st := v.Streams
+	if st.Status != Ready || len(st.Qualities) != 3 || st.Qualities[0].Height != 1080 || st.Qualities[1].Height != 720 || st.Qualities[2].Height != 480 || st.Size == 0 {
+		t.Fatalf("%+v", st)
+	}
+	if !(st.Qualities[0].Bitrate > st.Qualities[1].Bitrate && st.Qualities[1].Bitrate > st.Qualities[2].Bitrate) {
+		t.Errorf("data rates %+v", st.Qualities)
+	}
+	get := func(who, file string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/media/"+id+"/hls/"+file, nil)
+		if who != "" {
+			r.Header.Set("Remote-User", who)
+		}
+		r.Header.Set("Range", "bytes=0-9")
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		return w
+	}
+	if w := get("bob", st.Version+"/1.mp4"); w.Code != 206 || w.Body.Len() != 10 {
+		t.Fatal(w.Code)
+	}
+	for _, c := range []struct {
+		who, file string
+		want      int
+	}{{"", st.Version + "/master.m3u8", 401}, {"bob", "old/master.m3u8", 404}, {"bob", st.Version + "/..%2Fsource", 404}, {"bob", st.Version + "/video.json", 404}} {
+		if w := get(c.who, c.file); w.Code != c.want {
+			t.Errorf("%s: %d", c.file, w.Code)
+		}
+	}
+	// Every quality's pieces start at the same moments, and the middle one comes first.
+	master, _ := os.ReadFile(s.lib.path(id, "hls/master.m3u8"))
+	if i, j := bytes.Index(master, []byte("\n1.m3u8")), bytes.Index(master, []byte("\n0.m3u8")); i < 0 || j < i || bytes.Count(master, []byte("CODECS=")) != 3 {
+		t.Errorf("%s", master)
+	}
+	var first []float64
+	for i := range 3 {
+		list, _ := os.ReadFile(s.lib.path(id, fmt.Sprintf("hls/%d.m3u8", i)))
+		var at []float64
+		for _, l := range strings.Split(string(list), "\n") {
+			if m := pieceRe.FindStringSubmatch(l); m != nil {
+				at = append(at, number(m[1]))
+			}
+		}
+		if i == 0 {
+			first = at
+		}
+		if len(at) < 2 || len(at) != len(first) {
+			t.Fatalf("pieces %v and %v", at, first)
+		}
+		for k := range at {
+			if d := at[k] - first[k]; d > 0.05 || d < -0.05 {
+				t.Errorf("pieces %v and %v", at, first)
+			}
+		}
+		in, err := probe(context.Background(), s.lib.path(id, fmt.Sprintf("hls/%d.mp4", i)), "x.mp4")
+		if err != nil || in.videoCodec != "h264" || in.audioCodec != "aac" || in.Duration < 12.5 || in.Duration > 13.5 {
+			t.Errorf("quality %d: %+v %v", i, in, err)
+		}
+	}
+	// Removed, by who may; then made again, cut off by a restart, and made after it.
+	if c := s.do("bob", "DELETE", "/api/videos/"+id+"/streams", nil, nil); c != 403 {
+		t.Fatal(c)
+	}
+	if c := s.do("alice", "DELETE", "/api/videos/"+id+"/streams", nil, nil); c != 200 {
+		t.Fatal(c)
+	}
+	if _, err := os.Stat(s.lib.path(id, "hls")); err == nil {
+		t.Fatal("still there")
+	}
+	_ = s.do("alice", "POST", "/api/videos/"+id+"/streams", nil, nil)
+	s.until(id, func(v Video) bool { return v.Streams.Status == Making })
+	end()
+	s, end = open(t, dir)
+	defer end()
+	if v := s.until(id, streamed); v.Streams.Status != Ready {
+		t.Fatalf("%+v", v.Streams)
+	}
+	// The trash stops it, and taking it out goes on.
+	_ = s.do("alice", "POST", "/api/videos/"+id+"/streams", nil, nil)
+	s.until(id, func(v Video) bool { return v.Streams.Status == Making })
+	_ = s.do("alice", "POST", "/api/videos/"+id+"/trash", nil, nil)
+	_ = s.do("alice", "POST", "/api/videos/"+id+"/restore", nil, nil)
+	if v := s.until(id, streamed); v.Streams.Status != Ready {
+		t.Fatalf("%+v", v.Streams)
+	}
+	if left, _ := filepath.Glob(s.lib.path(id, "hls-*")); len(left) != 0 {
+		t.Error("left behind", left)
+	}
+	// A small video has no other qualities, and one without sound works.
+	small := s.upload("alice", "s.mp4", clipOf(t, "s.mp4", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p"), "")
+	if v := s.until(small, streamed); v.Streams.Status != None {
+		t.Errorf("%+v", v.Streams)
+	}
+	quiet := s.upload("alice", "q.mov", clipOf(t, "q.mov", "-t", "3", "-an", "-vf", "scale=720:1280,setsar=1", "-c:v", "mpeg4", "-q:v", "2"), "")
+	if v := s.until(quiet, streamed); v.Streams.Status != Ready || v.Streams.Qualities[1].Width != 480 || v.Streams.Qualities[1].Height != 852 {
+		t.Errorf("%+v", v.Streams)
+	}
+}
+
+// as asks with everything Homeport would say about someone: "" is a guest; public is the site being open to anyone.
+func (s *site) as(who string, public bool, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if who != "" {
+		r.Header.Set("Remote-User", who)
+	}
+	if public {
+		r.Header.Set("Remote-Access", "public")
+	}
+	r.Header.Set("X-Reelhouse", "1")
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, r)
+	return w
+}
+
+func TestGuestsAndShareLinks(t *testing.T) {
+	t.Parallel()
+	s, end := open(t, t.TempDir())
+	defer end()
+	clip := clipOf(t, "secret name.mp4", "-t", "2", "-vf", "scale=1280:720", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+	shown, hidden := s.upload("alice", "shown.mp4", clip, ""), s.upload("alice", "hidden.mp4", clip, `,"private":true`)
+	v := s.until(shown, streamed)
+	h := s.until(hidden, streamed)
+	hls := func(v Video) string { return "/media/" + v.ID + "/hls/" + v.Streams.Version + "/master.m3u8" }
+
+	// Guests: nothing when the site isn't public; the videos that aren't for accounts only when it is; never a change.
+	for _, c := range []struct {
+		public       bool
+		method, path string
+		want         int
+	}{
+		{false, "GET", "/api/all", 401}, {false, "GET", "/api/events", 401}, {false, "GET", "/media/" + shown + "/video.mp4", 401}, {false, "GET", hls(v), 401}, {false, "GET", "/media/" + shown + "/picture.jpg", 401},
+		{true, "GET", "/api/all", 200}, {true, "GET", "/media/" + shown + "/video.mp4", 200}, {true, "GET", hls(v), 200}, {true, "GET", "/media/" + shown + "/picture.jpg", 200},
+		{true, "GET", "/media/" + hidden + "/video.mp4", 404}, {true, "GET", hls(h), 404}, {true, "GET", "/media/" + hidden + "/picture.jpg", 404},
+		{true, "GET", "/media/" + shown + "/source", 401}, {true, "POST", "/api/uploads", 401}, {true, "PATCH", "/api/videos/" + shown, 401}, {true, "POST", "/api/videos/" + shown + "/trash", 401},
+		{true, "DELETE", "/api/videos/" + shown, 401}, {true, "POST", "/api/videos/" + shown + "/share", 401}, {true, "POST", "/api/videos/" + shown + "/convert", 401}, {true, "DELETE", "/api/videos/" + shown + "/streams", 401},
+	} {
+		if w := s.as("", c.public, c.method, c.path, `{"title":"x"}`); w.Code != c.want {
+			t.Errorf("a guest, public %v: %s %s gave %d, not %d", c.public, c.method, c.path, w.Code, c.want)
+		}
+	}
+	list := s.as("", true, "GET", "/api/all", "").Body.String()
+	if !strings.Contains(list, shown) || strings.Contains(list, hidden) || strings.Contains(list, "alice") || strings.Contains(list, "shown.mp4") || strings.Contains(list, `"free"`) {
+		t.Errorf("a guest is told %s", list)
+	}
+	if list := s.as("bob", true, "GET", "/api/all", "").Body.String(); !strings.Contains(list, hidden) {
+		t.Error("someone with an account sees every video")
+	}
+
+	// A share link: only for who may change the video, and it opens that video alone, also one for accounts only.
+	if w := s.as("bob", false, "POST", "/api/videos/"+hidden+"/share", ""); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	var made Video
+	_ = json.Unmarshal(s.as("alice", false, "POST", "/api/videos/"+hidden+"/share", "").Body.Bytes(), &made)
+	if made.Share == nil || !tokenRe.MatchString(made.Share.Token) {
+		t.Fatalf("%+v", made.Share)
+	}
+	link := "/s/" + made.Share.Token
+	if body := s.as("bob", false, "GET", "/api/all", "").Body.String(); strings.Contains(body, made.Share.Token) {
+		t.Error("the link is told to someone who can't make one")
+	}
+	all := []string{link + "/info", link + "/video.mp4", link + "/picture.jpg", link + "/hls/" + h.Streams.Version + "/master.m3u8", link + "/hls/" + h.Streams.Version + "/0.mp4"}
+	for _, p := range all {
+		if w := s.as("", false, "GET", p, ""); w.Code != 200 || w.Header().Get("X-Robots-Tag") == "" {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if info := s.as("", false, "GET", link+"/info", "").Body.String(); strings.Contains(info, "alice") || strings.Contains(info, made.Share.Token) || strings.Contains(info, "hidden.mp4") {
+		t.Errorf("a link tells %s", info)
+	}
+	for _, p := range []string{link, "/open/share.js", "/open/player.js", "/open/hls/hls.js", "/open/style.css"} {
+		if w := s.as("", false, "GET", p, ""); w.Code != 200 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	for _, p := range []string{link + "/source", link + "/hls/" + h.Streams.Version + "/..%2Fsource", "/s/" + strings.Repeat("a", 26) + "/info", "/s/-/info", "/open/../main.go"} {
+		if w := s.as("", false, "GET", p, ""); w.Code == 200 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	// It stops with the trash, works again out of it, and is over once it's turned off; the next one is another.
+	_ = s.as("alice", false, "POST", "/api/videos/"+hidden+"/trash", "")
+	if w := s.as("", false, "GET", all[1], ""); w.Code != 404 {
+		t.Error("a deleted video still plays", w.Code)
+	}
+	_ = s.as("alice", false, "POST", "/api/videos/"+hidden+"/restore", "")
+	if w := s.as("", false, "GET", all[1], ""); w.Code != 200 {
+		t.Error("restored", w.Code)
+	}
+	_ = s.as("alice", false, "DELETE", "/api/videos/"+hidden+"/share", "")
+	for _, p := range all {
+		if w := s.as("", false, "GET", p, ""); w.Code != 404 {
+			t.Errorf("%s still works: %d", p, w.Code)
+		}
+	}
+	_ = json.Unmarshal(s.as("alice", false, "POST", "/api/videos/"+hidden+"/share", "").Body.Bytes(), &made)
+	if "/s/"+made.Share.Token == link {
+		t.Error("the same link came back")
+	}
+
+	// Live news: a guest hears that a video is gone when it becomes private, and nothing about the private one.
+	heard := make(chan []byte, 50)
+	s.lib.events.mu.Lock()
+	s.lib.events.subs[heard] = Person{Guest: true, Public: true}
+	s.lib.events.mu.Unlock()
+	_ = s.as("alice", true, "PATCH", "/api/videos/"+hidden, `{"title":"Very private"}`)
+	_ = s.as("alice", true, "PATCH", "/api/videos/"+shown, `{"title":"Fine"}`)
+	_ = s.as("alice", true, "PATCH", "/api/videos/"+shown, `{"private":true}`)
+	var news string
+	for len(heard) > 0 {
+		news += string(<-heard)
+	}
+	if strings.Contains(news, "Very private") || !strings.Contains(news, "Fine") || strings.Contains(news, "alice") || !strings.Contains(news, "event: gone\ndata: {\"id\":\""+shown) {
+		t.Errorf("a guest hears %s", news)
 	}
 }

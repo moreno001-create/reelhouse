@@ -3,6 +3,8 @@ name: Reelhouse
 description: "The household's own video site: upload videos of any kind, watch them being converted to play on every device, and edit or delete them."
 category: Media
 signIn: headers
+guests:
+  paths: [/s/, /open/]
 notes: |
   Everyone you let in can watch and upload. People can edit and delete their own videos; admins can do it for all of them.
 
@@ -11,7 +13,10 @@ notes: |
 
   Videos live in the app's data folder, one folder each: video.mp4 is the one that plays, source is the uploaded file (when
   it was kept).
-  Don't make it public: Reelhouse then can't tell who anyone is, and shows nobody anything.
+
+  Share on a video makes a link that anyone can watch that one video with, without an account, until it's turned off.
+  "Anyone can open it" (Who can open it) lets everyone who finds the address watch every video, except the ones marked
+  "Only people with an account". Uploading, editing and deleting always need an account.
 compose: |
   services:
     init:

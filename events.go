@@ -11,20 +11,43 @@ import (
 // Events tells the open pages what changes (server-sent events).
 type Events struct {
 	mu   sync.Mutex
-	subs map[chan []byte]struct{}
+	subs map[chan []byte]Person
 }
 
-func NewEvents() *Events { return &Events{subs: map[chan []byte]struct{}{}} }
+func NewEvents() *Events { return &Events{subs: map[chan []byte]Person{}} }
 
+// Send tells everyone with an account (what guests see only changes with a "video" or "gone").
 func (e *Events) Send(kind string, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return
+	e.SendEach(kind, func(p Person) any {
+		if p.Guest && kind != "gone" {
+			return nil
+		}
+		return v
+	}, nil)
+}
+
+// SendEach tells each viewer what view gives for them. Someone it gives nothing for is told gone instead, when there is
+// one: what they saw before may no longer be for them.
+func (e *Events) SendEach(kind string, view func(Person) any, gone any) {
+	pack := func(kind string, v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil
+		}
+		return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, b)
 	}
-	msg := fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, b)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for c := range e.subs {
+	for c, p := range e.subs {
+		var msg []byte
+		if v := view(p); v != nil {
+			msg = pack(kind, v)
+		} else if gone != nil {
+			msg = pack("gone", gone)
+		}
+		if msg == nil {
+			continue
+		}
 		select {
 		case c <- msg:
 		default: // it doesn't keep up: it's cut off, and the page connects and loads everything again
@@ -34,10 +57,10 @@ func (e *Events) Send(kind string, v any) {
 	}
 }
 
-func (e *Events) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (e *Events) Serve(w http.ResponseWriter, r *http.Request, p Person) {
 	c := make(chan []byte, 256)
 	e.mu.Lock()
-	e.subs[c] = struct{}{}
+	e.subs[c] = p
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()

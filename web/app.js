@@ -1,21 +1,10 @@
 // Reelhouse's page. Everything shown comes from /api/all, then from the live events.
+import { h, rate, clock, qualityName, play } from './player.js'
+
 const $ = id => document.getElementById(id)
 const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 let me = {}, free = 0, trashDays = 14, sort = localStorage.sort || 'new', watching = null
-
-// h makes an element. Text always goes in as text, never as HTML.
-function h(tag, props, ...kids) {
-  const e = document.createElement(tag)
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === undefined || v === null || v === false) continue
-    if (k.startsWith('on')) e.addEventListener(k.slice(2), v)
-    else if (k in e && typeof v !== 'string') e[k] = v
-    else e.setAttribute(k, v === true ? '' : v)
-  }
-  e.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false && k !== ''))
-  return e
-}
 
 async function api(method, path, body) {
   let r
@@ -31,12 +20,6 @@ async function api(method, path, body) {
 
 // ---- words for numbers
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB'
-const rate = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' Mb/s' : Math.round(n / 1e3) + ' kb/s'
-function clock(s) {
-  s = Math.round(s || 0)
-  const p = n => String(n).padStart(2, '0'), hrs = Math.floor(s / 3600), min = Math.floor(s / 60) % 60
-  return hrs ? `${hrs}:${p(min)}:${p(s % 60)}` : `${min}:${p(s % 60)}`
-}
 function left(s) {
   if (!isFinite(s) || s <= 0) return ''
   if (s < 60) return `${Math.ceil(s)} s left`
@@ -52,7 +35,9 @@ function ago(d) {
 }
 const lines = i => Math.min(i.width, i.height) + 'p'
 const channels = n => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' })[n] || n + ' channels'
-const mine = v => v.owner === me.name || me.admin
+const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].includes(v.streams?.status)
+const mine = v => !me.guest && (v.owner === me.name || me.admin)
+const marks = v => me.guest ? '' : [v.private && me.public ? 'only people with an account' : '', v.share ? 'shared with a link' : ''].filter(Boolean).join(' · ')
 const busy = v => !v.deleted && ['checking', 'queued', 'converting'].includes(v.status)
 
 // codecs says what a video is and what it's turned into: "HEVC (H.265) 2160p → H.264 1080p".
@@ -74,6 +59,13 @@ function doing(v) {
     p.size ? `${size(p.size)} written` : '', left(p.left)].filter(Boolean).join(' · ')
 }
 
+function doingStreams(v) {
+  const s = v.streams, p = s.progress || { percent: 0 }
+  if (s.status === 'queued') return 'It can be watched already. Other qualities are made after the ones before it.'
+  return [`${Math.floor(p.percent)}%`, p.speed ? `${p.speed.toFixed(1)}× real time` : '', left(p.left), 'it can be watched already'].filter(Boolean).join(' · ')
+}
+const streamsTitle = v => v.streams.qualities ? `Making qualities for streaming: ${v.streams.qualities.map(qualityName).join(', ')}` : 'Making qualities for streaming'
+
 // ---- messages and dialogs
 let toastTimer
 function toast(text, label, action) {
@@ -94,6 +86,11 @@ function confirmThen(title, text, label, action) {
   dialog(h('form', { method: 'dialog', onsubmit: action }, h('h2', {}, title), h('p', {}, text),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'bad' }, label))))
 }
+
+// The choice of who can watch, when the site is open to anyone.
+const whoChoice = (name, isPrivate) => h('label', {}, 'Who can watch', h('select', { name }, h('option', { value: '', selected: !isPrivate }, me.public ? 'Anyone who opens Reelhouse, without an account too' : 'Everyone who can open Reelhouse'),
+  h('option', { value: '1', selected: isPrivate }, 'Only people with an account')),
+  me.public ? h('span', { class: 'hint' }, 'Reelhouse is open to anyone on the internet who finds its address.') : h('span', { class: 'hint' }, 'This matters when an admin opens Reelhouse to anyone. Now it needs an account.'))
 
 const sizes = [[0, 'Keep the original size'], [1440, 'At most 1440p'], [1080, 'At most 1080p'], [720, 'At most 720p'], [480, 'At most 480p']]
 const sizeChoice = (name, value) => h('select', { name }, sizes.map(([n, t]) => h('option', { value: String(n), selected: n === value }, t)))
@@ -118,12 +115,14 @@ function choose(files) {
   dialog(h('form', { method: 'dialog', onsubmit: e => {
     const d = new FormData(e.target)
     localStorage.maxShort = d.get('max')
+    if (d.has('private')) localStorage.private = d.get('private')
     fresh.forEach((f, i) => uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
-      maxShort: Number(d.get('max')), keepSource: d.has('keep'), state: 'waiting' }))
+      maxShort: Number(d.get('max')), keepSource: d.has('keep'), private: !!d.get('private'), state: 'waiting' }))
     showWork(); pump()
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
     h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names)),
     h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')),
+    me.public ? whoChoice('private', !!localStorage.private) : '',
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
     total > free ? h('p', { class: 'error' }, `Only ${size(free)} is free on the server.`) : '',
@@ -146,7 +145,7 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource })).id
+      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private })).id
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -230,15 +229,17 @@ function jobs() {
   const out = [...uploads.entries()].map(([key, u]) => ({ key, u }))
   const order = { converting: 0, queued: 1, checking: 2 }
   const v = [...videos.values()].filter(v => busy(v)).sort((a, b) => order[a.status] - order[b.status] || a.place - b.place)
-  return [...out, ...v.map(v => ({ key: 'v' + v.id, v }))]
+  const s = [...videos.values()].filter(making).sort((a, b) => a.streams.status.localeCompare(b.streams.status))
+  return [...out, ...v.map(v => ({ key: 'v' + v.id, v })), ...s.map(v => ({ key: 's' + v.id, v, streams: true }))]
 }
 
 function showWork() {
   const list = jobs().filter(j => j.u || !location.hash.startsWith('#/v/')) // a video's own page shows its conversion
   $('work').hidden = !list.length
-  $('work').replaceChildren(...list.map(({ key, u, v }) => {
+  $('work').replaceChildren(...list.map(({ key, u, v, streams }) => {
     const title = u ? u.title : v.title
     const buttons = u ? [u.state === 'sending' || u.state === 'waiting' ? small('Pause', () => pause(u)) : small(u.state === 'failed' ? 'Try again' : 'Resume', () => resume(u)), small('Cancel', () => cancelUpload(key, u))]
+      : streams ? (mine(v) ? [small('Stop', () => stopStreams(v))] : [])
       : mine(v) && v.status !== 'checking' ? [small('Stop', () => attempt(() => api('POST', `/api/videos/${v.id}/stop`)))] : []
     return h('div', { class: 'job', id: 'job-' + key }, h('p', { class: 'name' }, u ? title : h('a', { href: '#/v/' + v.id }, title)), h('p', { class: 'detail' }),
       h('div', { class: 'buttons' }, buttons), bar(title))
@@ -260,6 +261,11 @@ function showJob(key) {
   }
   const v = videos.get(key.slice(1))
   if (!v) return
+  if (key[0] === 's') {
+    if (!making(v)) return
+    detail.replaceChildren(h('span', { class: 'codecs' }, streamsTitle(v)), h('br'), doingStreams(v))
+    return setBar(e.querySelector('.bar'), v.streams.progress?.percent || 0)
+  }
   detail.replaceChildren(h('span', { class: 'codecs' }, codecs(v)), v.source ? h('br') : '', doing(v))
   setBar(e.querySelector('.bar'), v.progress?.percent || 0)
 }
@@ -274,6 +280,7 @@ function shot(v) {
 }
 
 function library(trash) {
+  trash &&= !me.guest
   const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean)
   const all = [...videos.values()].filter(v => !!v.deleted === trash)
   const list = all.filter(v => { const t = `${v.title} ${v.description} ${v.ownerName} ${v.source?.video || ''}`.toLowerCase(); return words.every(w => t.includes(w)) })
@@ -281,6 +288,9 @@ function library(trash) {
     big: (a, b) => (b.result?.size || 0) - (a.result?.size || 0), long: (a, b) => (b.source?.duration || 0) - (a.source?.duration || 0) }
   list.sort(by[sort] || by.new)
   document.title = trash ? 'Trash · Reelhouse' : 'Reelhouse'
+  if (!all.length && me.guest) {
+    return $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'No videos to show'), h('p', { class: 'quiet' }, 'Sign in to see the ones for people with an account.')))
+  }
   if (!all.length) {
     return $('view').replaceChildren(trash ? h('div', { class: 'empty' }, h('h1', {}, 'The trash is empty'), h('p', { class: 'quiet' }, `Deleted videos stay here for ${trashDays} days.`))
       : h('div', { class: 'empty' }, h('h1', {}, 'No videos yet'), h('p', { class: 'quiet' }, 'Drop a video here, or choose one. It’s converted so that it plays on every device.'),
@@ -289,9 +299,9 @@ function library(trash) {
   const choice = h('select', { 'aria-label': 'Order', onchange: e => { sort = localStorage.sort = e.target.value; render() } },
     [['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'By title'], ['long', 'Longest first'], ['big', 'Largest first']].map(([v, t]) => h('option', { value: v, selected: v === sort }, t)))
   $('view').replaceChildren(
-    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${list.length} ${list.length === 1 ? 'video' : 'videos'} · ${size(free)} free on the server`), choice),
+    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${list.length} ${list.length === 1 ? 'video' : 'videos'}${me.guest ? '' : ` · ${size(free)} free on the server`}`), choice),
     list.length ? h('div', { class: 'grid' }, list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
-      h('p', {}, trash ? `Deleted ${ago(v.deleted)}` : `${v.ownerName} · ${ago(v.added)}`),
+      h('p', {}, trash ? `Deleted ${ago(v.deleted)}` : [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')),
       h('p', {}, v.source ? (v.plan.mode === 'copy' ? `${v.source.video} ${lines(v.source)}` : codecs(v).split(', sound')[0].split(', AAC')[0]) : ''),
       trash && mine(v) ? h('div', { class: 'row' }, small('Put back', () => restore(v)), small('Delete for good', () => erase(v))) : '')))
       : h('p', { class: 'quiet' }, 'Nothing matches that search.'))
@@ -314,35 +324,62 @@ function remove(v) {
 }
 
 // ---- one video
+function leave() {
+  watching?.hls?.destroy()
+  if (watching?.player) { watching.player.removeAttribute('src'); watching.player.load() } // stops downloading it
+  watching = null
+}
+
+const stopStreams = v => attempt(() => api('DELETE', `/api/videos/${v.id}/streams`))
+const makeStreams = v => attempt(() => api('POST', `/api/videos/${v.id}/streams`))
+
+function streamsPanel(v) {
+  const s = v.streams
+  if (!s || v.deleted || v.status !== 'ready') return ''
+  const head = h('h2', {}, 'Qualities for streaming')
+  if (making(v)) {
+    const b = bar('Making qualities'), e = [h('h2', {}, streamsTitle(v)), h('p', { class: 'quiet doing' }, doingStreams(v)), b, mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => stopStreams(v) }, 'Stop')) : '']
+    setBar(b, s.progress?.percent || 0)
+    return e
+  }
+  if (s.status === 'ready') return [head, h('p', { class: 'quiet' }, 'The player changes between these as the connection does.'),
+    h('div', { class: 'tablebox' }, h('table', {}, h('thead', {}, h('tr', {}, ['Quality', 'Picture', 'Data rate', 'Size'].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, s.qualities.map(q => h('tr', {}, h('th', { scope: 'row' }, qualityName(q)), h('td', {}, `${q.width} × ${q.height}`), h('td', {}, rate(q.bitrate)), h('td', {}, size(q.size))))))),
+    mine(v) ? h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: () => confirmThen('Delete these qualities?', `This frees ${size(s.size)}. The video still plays, in one quality. They can be made again.`, 'Delete the qualities', () => stopStreams(v)) }, `Delete them (frees ${size(s.size)})`)) : '']
+  if (Math.min(v.result.width, v.result.height) <= 480) return ''
+  return [head, h('p', { class: s.error ? 'error' : 'quiet' }, s.error || 'It plays in one quality, whatever the connection.'), mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => makeStreams(v) }, 'Make qualities for streaming')) : '']
+}
 function watch(v) {
   if (watching?.id !== v.id) {
-    watching = { id: v.id, screen: h('div', { class: 'screen' }), head: h('div', { class: 'head' }), about: h('p', { class: 'about' }), state: h('div', { class: 'panel' }), facts: h('section', { class: 'panel' }) }
-    $('view').replaceChildren(h('div', { class: 'watch' }, watching.screen, watching.head, watching.about, watching.state, watching.facts))
+    leave()
+    watching = { id: v.id, screen: h('div', { class: 'screen' }), quality: h('div', { class: 'quality', hidden: true }), head: h('div', { class: 'head' }), about: h('p', { class: 'about' }), state: h('div', { class: 'panel' }), streamsBox: h('section', { class: 'panel' }), facts: h('section', { class: 'panel' }) }
+    $('view').replaceChildren(h('div', { class: 'watch' }, watching.screen, watching.quality, watching.head, watching.about, watching.state, watching.streamsBox, watching.facts))
   }
   const w = watching
   document.title = `${v.title} · Reelhouse`
 
   // The player stays as it is while other things about the video change.
   const plays = v.result && !v.deleted ? `${v.id} ${v.result.size} ${v.took}` : ''
-  if (plays !== w.plays || !plays) {
+  const streams = v.streams?.status === 'ready' ? v.streams.version : ''
+  // The qualities, once made, are used from the next time, unless it isn't playing yet. If they're gone, so is their player.
+  const untouched = w.player && w.player.paused && !w.player.played.length
+  if (plays !== w.plays || !plays || (streams !== w.streams && (untouched || w.streams))) {
+    const at = plays === w.plays && w.player ? w.player.currentTime : 0 // the same video, played another way: go on there
     w.plays = plays
-    if (plays) {
-      const key = 'at-' + v.id
-      const player = w.player = h('video', { controls: true, playsinline: true, preload: 'metadata', poster: v.picture ? `/media/${v.id}/picture.jpg?v=${v.picture}` : undefined, src: `/media/${v.id}/video.mp4?v=${encodeURIComponent(v.took)}` })
-      player.addEventListener('loadedmetadata', () => { const t = Number(localStorage[key]); if (t > 5 && t < player.duration - 10) player.currentTime = t }, { once: true })
-      player.addEventListener('timeupdate', () => { if (player.currentTime > 5) localStorage[key] = Math.floor(player.currentTime) })
-      player.addEventListener('ended', () => localStorage.removeItem(key))
-      w.screen.replaceChildren(player)
-    } else {
+    w.streams = plays && streams
+    if (plays) play(w, v, `/media/${v.id}`, at)
+    else {
+      w.hls?.destroy(); w.hls = null
+      w.quality.hidden = true
       w.player = null
       w.screen.replaceChildren(h('p', {}, v.deleted ? 'This video is in the trash.' : v.status === 'failed' ? 'This video couldn’t be converted.' : 'It can be watched here as soon as it’s converted.'))
     }
   }
 
-  w.head.replaceChildren(h('div', {}, h('h1', {}, v.title), h('p', { class: 'quiet' }, [`${v.ownerName} added it ${ago(v.added)}`, v.recorded ? `filmed ${new Date(v.recorded).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''].filter(Boolean).join(' · '))),
+  w.head.replaceChildren(h('div', {}, h('h1', {}, v.title), h('p', { class: 'quiet' }, [v.ownerName ? `${v.ownerName} added it ${ago(v.added)}` : `Added ${ago(v.added)}`, marks(v), v.recorded ? `filmed ${new Date(v.recorded).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''].filter(Boolean).join(' · '))),
     h('div', { class: 'buttons' }, v.deleted ? (mine(v) ? [h('button', { onclick: () => restore(v) }, 'Put back'), h('button', { class: 'bad', onclick: () => erase(v) }, 'Delete for good')] : [])
       : [v.result ? h('a', { class: 'button', href: `/media/${v.id}/video.mp4?download` }, 'Download') : '',
-        mine(v) ? h('button', { onclick: () => edit(v) }, 'Edit') : '', mine(v) ? h('button', { class: 'bad', onclick: () => remove(v) }, 'Delete') : '']))
+        mine(v) && v.result ? h('button', { onclick: () => share(v) }, v.share ? 'Shared' : 'Share') : '', mine(v) ? h('button', { onclick: () => edit(v) }, 'Edit') : '', mine(v) ? h('button', { class: 'bad', onclick: () => remove(v) }, 'Delete') : '']))
   w.about.textContent = v.description
   w.about.hidden = !v.description
 
@@ -351,6 +388,10 @@ function watch(v) {
   w.state.replaceChildren(...(busy(v) ? [h('h2', {}, codecs(v) || 'Checking the file'), h('p', { class: 'quiet doing' }, doing(v)), bar('Conversion')] :
     [h('p', { class: 'error' }, v.error), again && v.status === 'failed' ? h('div', { class: 'buttons' }, h('button', { onclick: () => convertAgain(v) }, 'Try again')) : '']))
   if (busy(v)) setBar(w.state.querySelector('.bar'), v.progress?.percent || 0)
+
+  const box = streamsPanel(v)
+  w.streamsBox.hidden = !box
+  w.streamsBox.replaceChildren(...(box || []))
 
   w.facts.hidden = !v.source
   if (v.source) w.facts.replaceChildren(...facts(v, again))
@@ -371,6 +412,21 @@ function facts(v, again) {
         () => attempt(() => api('DELETE', `/api/videos/${v.id}/source`))) }, 'Delete the uploaded file') : '') : '']
 }
 
+// ---- share links
+const shareLink = v => `${location.origin}/s/${v.share.token}`
+
+async function share(v) {
+  const now = v.share ? v : await attempt(() => api('POST', `/api/videos/${v.id}/share`))
+  if (!now) return
+  const link = h('input', { type: 'text', readonly: true, value: shareLink(now), 'aria-label': 'Link', onfocus: e => e.target.select() })
+  dialog(h('form', { method: 'dialog', onsubmit: async e => {
+    e.preventDefault()
+    try { await navigator.clipboard.writeText(link.value); toast('Link copied.'); close() } catch { link.focus(); toast('Copy the selected link.') }
+  } }, h('h2', {}, `Share “${v.title}”`), h('p', {}, 'Anyone with this link can watch this video, without an account, until you turn the link off. They can’t see other videos.'), link,
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'bad', onclick: () => attempt(async () => { await api('DELETE', `/api/videos/${v.id}/share`); close(); toast('The link is off.') }) }, 'Turn the link off'),
+      h('button', { type: 'button', onclick: close }, 'Close'), h('button', { class: 'main' }, 'Copy link'))))
+}
+
 function convertAgain(v) {
   dialog(h('form', { method: 'dialog', onsubmit: e => { const n = Number(new FormData(e.target).get('max')); attempt(() => api('POST', `/api/videos/${v.id}/convert`, { maxShort: n })) } },
     h('h2', {}, 'Convert again'), h('label', {}, 'Picture size', sizeChoice('max', v.maxShort)), v.result ? h('p', { class: 'quiet' }, 'The video can still be watched meanwhile.') : '',
@@ -383,12 +439,13 @@ function edit(v) {
     e.preventDefault()
     const d = new FormData(e.target)
     attempt(async () => {
-      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description') })
+      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), private: !!d.get('private') })
       if (d.has('picture')) await api('POST', `/api/videos/${v.id}/picture`, { at })
       close()
     })
   } }, h('h2', {}, 'Edit video'), h('label', {}, 'Title', h('input', { type: 'text', name: 'title', value: v.title, maxlength: '200', required: true })),
     h('label', {}, 'Description', h('textarea', { name: 'description', rows: '5', maxlength: '5000' }, v.description)),
+    whoChoice('private', v.private),
     player ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'picture' }), h('span', {}, `Use the picture at ${clock(at)} as its cover`, h('br'), h('span', { class: 'hint' }, 'To choose another, pause the video there first.'))) : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
 }
@@ -397,20 +454,34 @@ function edit(v) {
 function render() {
   const [, id] = location.hash.match(/^#\/v\/([a-z0-9]+)$/) || []
   if (id && videos.has(id)) return watch(videos.get(id))
-  watching = null
+  leave()
   if (id) return $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'That video isn’t here any more'), h('a', { href: '#/' }, 'Back to all videos')))
   library(location.hash === '#/trash')
 }
 
 async function load() {
   const all = await api('GET', '/api/all')
-  me = all.me; free = all.free; trashDays = all.trashDays
+  me = all.me; free = all.free || 0; trashDays = all.trashDays
   videos.clear()
   for (const v of all.videos) videos.set(v.id, v)
   const known = new Set([...uploads.values()].map(u => u.id))
-  for (const u of all.uploads) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
+  for (const u of all.uploads || []) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
+  $('upload').hidden = $('trashlink').hidden = me.guest
+  $('signin').hidden = !me.guest
   showWork(); render()
 }
+
+// signedOut: Homeport didn't say who this is, so the sign-in ended.
+function signedOut() {
+  $('offline').hidden = true
+  $('upload').hidden = $('trashlink').hidden = $('work').hidden = true
+  leave()
+  document.title = 'Reelhouse'
+  $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'You need to be signed in'), h('p', { class: 'quiet' }, 'Reelhouse is for people with a Homeport account here.'),
+    h('button', { class: 'main', onclick: signIn }, 'Sign in')))
+}
+
+const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 function listen() {
   const es = new EventSource('/api/events')
@@ -432,20 +503,31 @@ function listen() {
       setBar(watching.state.querySelector('.bar'), progress.percent)
     }
   })
+  es.addEventListener('streams', e => {
+    const { id, progress } = JSON.parse(e.data), v = videos.get(id)
+    if (!v?.streams) return
+    v.streams.progress = progress
+    showJob('s' + id)
+    const b = watching?.id === id && making(v) && watching.streamsBox.querySelector('.bar')
+    if (b) { setBar(b, progress.percent); watching.streamsBox.querySelector('.doing').textContent = doingStreams(v) }
+  })
   es.addEventListener('gone', e => { videos.delete(JSON.parse(e.data).id); showWork(); render() })
-  es.onerror = () => {
+  es.onerror = async () => {
+    const e = await api('GET', '/api/all').catch(e => e)
+    if (e?.status === 401) { es.close(); return signedOut() }
     $('offline').hidden = false
     if (es.readyState === EventSource.CLOSED) setTimeout(listen, 4000)
   }
 }
 
+$('signin').onclick = signIn
 $('upload').onclick = () => $('files').click()
 $('files').onchange = e => { choose(e.target.files); e.target.value = '' }
 $('search').oninput = () => { if (location.hash.startsWith('#/v/')) location.hash = '#/'; else render() }
 addEventListener('hashchange', () => { showWork(); render(); scrollTo(0, 0) })
 addEventListener('beforeunload', e => { if ([...uploads.values()].some(u => u.state === 'sending' || u.state === 'waiting')) e.preventDefault() })
 let over = 0
-const hasFiles = e => e.dataTransfer?.types.includes('Files')
+const hasFiles = e => !me.guest && e.dataTransfer?.types.includes('Files')
 addEventListener('dragenter', e => { if (hasFiles(e)) { over++; $('drop').hidden = false } })
 addEventListener('dragleave', e => { if (hasFiles(e) && --over <= 0) { over = 0; $('drop').hidden = true } })
 addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault() })

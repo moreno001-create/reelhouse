@@ -292,7 +292,9 @@ func convertArgs(in *Info, p *Plan, src, dst string, threads int) []string {
 		if min(p.Width, p.Height) > 1440 {
 			preset = "veryfast" // 4K: twice as fast, for a slightly larger file
 		}
-		args = append(args, "-vf", strings.Join(f, ","), "-c:v", "libx264", "-preset", preset, "-crf", "20", "-profile:v", "high", "-threads", strconv.Itoa(threads))
+		args = append(args, "-vf", strings.Join(f, ","), "-c:v", "libx264", "-preset", preset, "-crf", "20", "-profile:v", "high",
+			"-force_key_frames", "expr:gte(t,n_forced*2)", // players of the other qualities can change every few seconds
+			"-threads", strconv.Itoa(threads))
 		if in.HDR != "" {
 			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
 		}
@@ -314,11 +316,15 @@ func convertArgs(in *Info, p *Plan, src, dst string, threads int) []string {
 
 // convert makes dst from src, telling how far it is.
 func convert(ctx context.Context, in *Info, p *Plan, src, dst string, threads int, tell func(Progress)) error {
+	return run(ctx, convertArgs(in, p, src, dst, threads), in.Duration, tell)
+}
+
+// run runs ffmpeg. Not with nice: on a Mac, low-priority work goes to the slow cores, and takes three times as long. The
+// container's cpu_shares let other apps go first instead.
+func run(ctx context.Context, args []string, duration float64, tell func(Progress)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Not with nice: on a Mac, low-priority work goes to the slow cores, and takes three times as long. The container's
-	// cpu_shares let other apps go first instead.
-	cmd := exec.CommandContext(ctx, "ffmpeg", convertArgs(in, p, src, dst, threads)...)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -328,7 +334,7 @@ func convert(ctx context.Context, in *Info, p *Plan, src, dst string, threads in
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	readProgress(out, in.Duration, tell)
+	readProgress(out, duration, tell)
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

@@ -24,6 +24,7 @@ type Upload struct {
 	Title      string    `json:"title"`
 	MaxShort   int       `json:"maxShort"`
 	KeepSource bool      `json:"keepSource"`
+	Private    bool      `json:"private"`
 	Owner      string    `json:"owner"`
 	OwnerName  string    `json:"ownerName"`
 	Started    time.Time `json:"started"`
@@ -104,7 +105,7 @@ func (l *Library) UploadsOf(owner string) []*Upload {
 	out := []*Upload{}
 	for _, u := range l.uploads {
 		if u.Owner == owner {
-			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, KeepSource: u.KeepSource,
+			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private,
 				Owner: u.Owner, OwnerName: u.OwnerName, Started: u.Started, Got: u.Got}
 			out = append(out, c)
 		}
@@ -154,7 +155,7 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 	u.gone = true
 	delete(l.uploads, u.ID)
 	l.add(&Video{ID: u.ID, Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
-		MaxShort: u.MaxShort, KeepSource: u.KeepSource, HasSource: true})
+		MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, HasSource: true})
 	_ = os.Remove(l.uploadPath(u.ID, ".json"))
 	return u.Got, true, nil
 }

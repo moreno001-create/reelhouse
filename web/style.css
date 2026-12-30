@@ -59,6 +59,8 @@ main { max-width: 1400px; margin: 0 auto; padding: 24px 20px 60px; }
 .screen { background: #000; border-radius: 12px; overflow: hidden; display: grid; place-items: center; min-height: 240px; color: #dfe7ee; }
 .screen video { width: 100%; max-height: 74vh; display: block; }
 .screen p { padding: 40px 24px; text-align: center; }
+.quality { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: -6px; }
+.quality label { color: var(--soft); } .quality select { width: auto; }
 .head { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; align-items: start; }
 .head > div:first-child { flex: 1 1 320px; min-width: 0; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
