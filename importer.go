@@ -91,6 +91,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 	}
 	var in struct {
 		Upload
+		One    *bool `json:"one"` // not said: as the site does
 		Files  []string
 		Albums bool // a folder's videos go in an album with its name
 	}
@@ -103,7 +104,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 	if in.Hidden && !p.Open {
 		return errLocked
 	}
-	l, added := s.lib, 0
+	l, added, one := s.lib, 0, s.lib.oneSize(in.One)
 	var trouble error
 	for _, f := range l.waiting() { // only what's really there, whatever was asked for
 		if !slices.Contains(in.Files, f.Path) || f.Busy {
@@ -111,7 +112,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 		}
 		name := path.Base(f.Path)
 		v := &Video{ID: newID(), Title: clip(titleFrom(name), 200), Owner: p.Name, OwnerName: p.Shown, File: name, Added: time.Now(), Status: Checking,
-			MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden, HasSource: true}
+			MaxShort: in.MaxShort, One: one, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden, HasSource: true}
 		if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 			return err
 		}

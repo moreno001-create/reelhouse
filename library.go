@@ -61,6 +61,7 @@ type Video struct {
 	Print       string     `json:"print,omitempty"`    // tells whether a file is the one this was made from
 	Comments    []Comment  `json:"comments,omitempty"` // never changed in place: copies share them
 	Hearts      []string   `json:"hearts,omitempty"`   // who likes it
+	One         bool       `json:"one,omitempty"`      // only one size: no smaller copies for streaming
 	KeepSource  bool       `json:"keepSource"`         // keep the uploaded file after converting
 	HasSource   bool       `json:"hasSource"`          // the uploaded file is still there
 	Picture     int        `json:"picture"`            // 0 without one; changes when the picture does
@@ -122,7 +123,9 @@ type Library struct {
 
 	rooms   map[string]*room
 	tv      map[string]tvPass
-	smallMu sync.Mutex // one smaller file is made at a time
+	lives   map[string]*Live
+	ended   map[string]*Live // for a moment, for who is still watching the end
+	smallMu sync.Mutex       // one smaller file is made at a time
 
 	pushKey    *ecdsa.PrivateKey
 	fresh      []string // new videos nobody was told about yet
@@ -146,8 +149,8 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
 		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2),
 		albums: map[string]*Album{}, people: map[string]*Member{}, guesses: map[string]guesses{}, extraWake: make(chan struct{}, 1), spoken: map[string]spoken{},
-		rooms: map[string]*room{}, tv: map[string]tvPass{}, passes: map[string]*hiddenPass{}}
-	for _, d := range []string{"videos", "uploads", "import"} {
+		rooms: map[string]*room{}, tv: map[string]tvPass{}, lives: map[string]*Live{}, ended: map[string]*Live{}, passes: map[string]*hiddenPass{}}
+	for _, d := range []string{"videos", "uploads", "import", "live"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
 			return nil, err
 		}
@@ -175,6 +178,7 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 		}
 	}
 	l.openUploads()
+	l.openLives()
 	return l, nil
 }
 

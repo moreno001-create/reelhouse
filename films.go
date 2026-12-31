@@ -136,7 +136,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, p Person) error {
 	if !wide {
 		width, height = height, width
 	}
-	v := &Video{ID: newID(), Title: title, Owner: p.Name, OwnerName: p.Shown, File: "highlights.mp4", Added: time.Now(), Private: in.Private, Only: only, Hidden: hidden, Clips: in.Clips,
+	v := &Video{ID: newID(), Title: title, Owner: p.Name, OwnerName: p.Shown, File: "highlights.mp4", Added: time.Now(), Private: in.Private, Only: only, Hidden: hidden, Clips: in.Clips, One: s.lib.oneSize(nil),
 		Plan: &Plan{Mode: "full", Video: "H.264", Audio: "AAC", Width: width, Height: height, Why: fmt.Sprintf("Joined from %d clips.", len(in.Clips))}}
 	if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 		return err

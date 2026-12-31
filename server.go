@@ -212,6 +212,11 @@ func (s *Server) Handler() http.Handler {
 	on("POST /api/videos/{id}/picture", s.setPicture)
 	on("POST /api/videos/{id}/streams", s.changeOne(s.makeQualities))
 	on("DELETE /api/videos/{id}/streams", s.changeOne(s.removeQualities))
+	on("PUT /api/sizes", s.setSizes)
+	on("POST /api/live", s.goLive)
+	on("PUT /api/live/{id}/{n}", s.livePiece)
+	on("DELETE /api/live/{id}", s.stopLive)
+	open("GET /live/{id}/{file}", s.liveFile)
 	on("GET /media/{id}/source", s.source)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /", s.page)
@@ -274,14 +279,14 @@ func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
 	}
 	albums := s.lib.albumsFor(p)
 	if p.Guest {
-		reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "trashDays": trashDays})
+		reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "lives": s.lib.livesFor(p), "trashDays": trashDays})
 		return nil
 	}
 	s.lib.mu.Lock()
 	m := s.lib.member(p)
 	places, people, news, quiet, rooms := s.lib.placesFor(m, p), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
 	s.lib.mu.Unlock()
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "hidden": s.lib.hiddenFor(p), "kids": s.lib.kidsFor(p), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "lives": s.lib.livesFor(p), "hidden": s.lib.hiddenFor(p), "kids": s.lib.kidsFor(p), "one": s.lib.oneSize(nil), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
@@ -291,14 +296,17 @@ var sizesAllowed = []int{0, 1440, 1080, 720, 480}
 var errNobody = errors.New("choose who can watch it")
 
 func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) error {
-	var in Upload
+	var in struct {
+		Upload
+		One *bool `json:"one"` // not said: as the site does
+	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
-	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden,
+	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, One: s.lib.oneSize(in.One), KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden,
 		Owner: p.Name, OwnerName: p.Shown, Album: in.Album, admin: p.Admin}
 	s.lib.mu.Lock()
 	u.Only = s.lib.known(in.Only)

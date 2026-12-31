@@ -25,9 +25,12 @@ every device, and edit or delete it.
 - A video can be for chosen people only. Several videos can be chosen at once, for an album, who can watch, or the trash.
 - What's said can be read next to the video and searched in; chapters mark moments on the timeline.
 - Highlights: parts of several videos joined into a new one.
+- Going live from a browser with a camera or the screen, with or without a recording, which becomes an ordinary video. Others see it about ten
+  seconds later. It needs https. A stream ends when nothing came in for 90 seconds; at most three are on at once.
 - Watching together: the video plays at the same moment for everyone in it, with a small chat.
 - The video plays on in a corner while browsing, or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
   gets an address that works for 12 hours, as it can't sign in.
+- Smaller copies for slow connections are optional: an admin chooses for the site (Storage), whoever adds a video for that one.
 - Downloads in a smaller size, a warning for a file that's there already, a row with this day in earlier years, and a storage page.
 - News of new videos, comments and finished conversions, also as notifications when the page is closed (Web Push, encrypted; they go through the
   browser's maker). It can be put on the home screen; on Android videos can then be sent to it from the share menu. These need https.

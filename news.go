@@ -46,7 +46,7 @@ type Device struct {
 	Added    time.Time `json:"added"`
 }
 
-var newsKinds = []string{"new", "comment", "ready", "together"}
+var newsKinds = []string{"new", "comment", "ready", "together", "live"}
 
 const maxNews = 40
 

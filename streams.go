@@ -188,9 +188,13 @@ func finishStreams(dir string, qs []Quality) ([]Quality, error) {
 	return qs, os.WriteFile(master, []byte(out), 0o640)
 }
 
-// wantStreams queues the making of a video's qualities (called with the lock held).
+// wantStreams queues the making of a video's qualities, if it's to have them (called with the lock held).
 func (l *Library) wantStreams(v *Video) {
 	l.dropStreams(v)
+	if v.One {
+		v.Streams = &Streams{Status: None}
+		return
+	}
 	v.Streams = &Streams{Status: Queued}
 	l.streamQueue = append(l.streamQueue, v.ID)
 	select {
@@ -376,6 +380,7 @@ func (s *Server) makeQualities(id string) (Video, error) {
 		if v.Status != Ready || v.Deleted != nil {
 			return errors.New("the video has to be ready first")
 		}
+		v.One = false
 		s.lib.wantStreams(v)
 		return nil
 	})
@@ -384,7 +389,42 @@ func (s *Server) makeQualities(id string) (Video, error) {
 func (s *Server) removeQualities(id string) (Video, error) {
 	return s.lib.Change(id, func(v *Video) error {
 		s.lib.dropStreams(v)
+		v.One = true // also after it's converted or trimmed again
 		v.Streams = &Streams{Status: None}
 		return nil
 	})
+}
+
+// oneSize says whether a new video gets no smaller copies: as asked, else as admins chose for the site.
+func (l *Library) oneSize(asked *bool) bool {
+	if asked != nil {
+		return *asked
+	}
+	l.setMu.Lock()
+	defer l.setMu.Unlock()
+	return l.settings.One
+}
+
+func (s *Server) setSizes(w http.ResponseWriter, r *http.Request, p Person) error {
+	if !p.Admin {
+		return problem{http.StatusForbidden, "only admins can choose this for the site"}
+	}
+	var in struct{ One *bool }
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	if in.One == nil {
+		return errors.New("say whether videos get one size")
+	}
+	l := s.lib
+	l.setMu.Lock()
+	defer l.setMu.Unlock()
+	before := l.settings.One
+	l.settings.One = *in.One
+	if err := l.saveSettings(); err != nil {
+		l.settings.One = before
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

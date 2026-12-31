@@ -23,6 +23,7 @@ type Upload struct {
 	Modified   int64     `json:"modified"` // with the name and size, tells whether a chosen file is this one
 	Title      string    `json:"title"`
 	MaxShort   int       `json:"maxShort"`
+	One        bool      `json:"one"` // no smaller copies for streaming
 	KeepSource bool      `json:"keepSource"`
 	Private    bool      `json:"private"`
 	Only       []string  `json:"only,omitempty"`
@@ -110,7 +111,7 @@ func (l *Library) UploadsOf(p Person) []*Upload {
 	out := []*Upload{}
 	for _, u := range l.uploads {
 		if u.Owner == p.Name && (!u.Hidden || p.Open) {
-			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, Album: u.Album,
+			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, Album: u.Album,
 				Owner: u.Owner, OwnerName: u.OwnerName, Started: u.Started, Got: u.Got}
 			out = append(out, c)
 		}
@@ -160,7 +161,7 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 	u.gone = true
 	delete(l.uploads, u.ID)
 	l.add(&Video{ID: u.ID, Print: fingerprint(l.path(u.ID, "source")), Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
-		MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, HasSource: true})
+		MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, HasSource: true})
 	if a := l.albums[u.Album]; a != nil && (a.Open || a.Owner == u.Owner || u.admin) {
 		l.addTo(a, u.ID)
 		l.saveAlbums()

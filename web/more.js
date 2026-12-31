@@ -2,7 +2,7 @@
 // downloads, news and notifications.
 import { h, clock, qualityName } from './player.js'
 import { allToSeries } from './groups.js'
-import { hid, kids, api, attempt, toast, dialog, close, confirmThen, whoChoice, whoOf, size, ago, count, shows, mine, mineAlbum, shot, link, videos, albums, me, pushKey, render, watching } from './app.js'
+import { hid, kids, one, making, load, api, attempt, toast, dialog, close, confirmThen, whoChoice, whoOf, size, ago, count, shows, mine, mineAlbum, shot, link, videos, albums, me, pushKey, render, watching } from './app.js'
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 const cancel = (label = 'Cancel') => h('button', { type: 'button', onclick: close }, label)
@@ -90,10 +90,17 @@ export async function storagePage(view) {
   const strip = h('div', { class: 'strip', 'aria-hidden': 'true' }, kinds.map(([, n, c]) => { const e = h('i', { class: c }); e.style.flexGrow = n / whole; return e }))
   const dropAll = () => confirmThen(`Delete ${plural(spare.length, 'uploaded file', 'uploaded files')}?`, `This frees ${size(sum(spare, r => r.source))}. The converted videos stay and still play, but they can’t be converted again from the original. This can’t be undone. Trimmed videos are left out: their uploaded file is the whole video.`, 'Delete the uploaded files',
     () => each(spare.map(r => r.v), v => api('DELETE', `/api/videos/${v.id}/source`), () => { toast('Deleted.'); storagePage(view) }))
+  const copied = rows.filter(r => r.streams || making(r.v)), freed = sum(copied, r => r.streams)
+  const dropCopies = () => confirmThen(`Delete the smaller copies of ${plural(copied.length, 'video', 'videos')}?`, `This ${freed ? `frees ${size(freed)}, and ` : ''}stops any being made. The videos still play, in one size for every connection. The copies can be made again on each video’s page.`, 'Delete the smaller copies',
+    () => each(copied.map(r => r.v), v => api('DELETE', `/api/videos/${v.id}/streams`), () => { toast('Deleted.'); storagePage(view) }))
+  const setOne = async e => { const box = e.target, was = !box.checked; box.disabled = true; const ok = await attempt(async () => { await api('PUT', '/api/sizes', { one: !box.checked }); return true }); box.disabled = false; if (ok) { toast('Saved.'); load() } else box.checked = was }
   view.replaceChildren(h('div', { class: 'storage' }, h('h1', {}, 'Storage'),
     h('p', { class: 'quiet' }, `${me.admin ? 'Reelhouse uses' : 'Your videos use'} ${size(whole === 1 ? 0 : whole)}. ${size(x.free)} of the drive’s ${size(x.total)} is free. Uploads stop when less than ${size(x.kept)} is.`), strip,
     h('section', { class: 'panel' }, h('h2', {}, 'By kind'), table(['Kind', 'Size'], kinds.map(([t, n, c]) => h('tr', {}, h('th', { scope: 'row' }, h('i', { class: 'dot ' + c }), t), h('td', {}, size(n))))),
       h('div', { class: 'buttons' }, spare.length ? h('button', { class: 'bad', onclick: dropAll }, `Delete the uploaded files (frees ${size(sum(spare, r => r.source))})…`) : '', bin.length ? h('a', { class: 'button', href: '#/trash' }, `The trash holds ${size(sum(bin, r => r.all))}`) : '')),
+    me.admin || copied.length ? h('section', { class: 'panel' }, h('h2', {}, 'Smaller copies'), h('p', { class: 'quiet' }, 'Copies in smaller sizes let the player change when a connection is slow. They take room and time to make.'),
+      me.admin ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !one, onchange: setOne }), h('span', {}, 'Make them for new videos', h('br'), h('span', { class: 'hint' }, 'Whoever adds a video can choose otherwise.'))) : '',
+      copied.length ? h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: dropCopies }, `Delete the ones there are${freed ? ` (frees ${size(freed)})` : ''}…`)) : '') : '',
     me.admin && people.size > 1 ? h('section', { class: 'panel' }, h('h2', {}, 'By person'), table(['Person', 'Videos', 'Size'], [...people.values()].sort((a, b) => b.all - a.all).map(p => h('tr', {}, h('th', { scope: 'row' }, p.name), h('td', {}, String(p.n)), h('td', {}, size(p.all)))))) : '',
     rows.length ? h('section', { class: 'panel' }, h('h2', {}, 'By video, the largest first'), table(['Video', 'Plays', 'Qualities', 'Uploaded file', 'Together'], rows.map(r => h('tr', {}, h('th', { scope: 'row' }, h('a', { href: link(r.v) }, r.v.title), h('br'), h('span', { class: 'hint' }, [me.admin ? r.v.ownerName : '', r.v.deleted ? 'in the trash' : r.v.trimmed && r.source ? 'trimmed: the uploaded file is the whole video' : ''].filter(Boolean).join(' · '))),
       ...[r.plays, r.streams, r.source].map(n => h('td', {}, n ? size(n) : '–')), h('td', {}, h('b', {}, size(r.all))))))) : h('p', { class: 'quiet' }, 'No videos yet.'), all ? '' : ''))
@@ -232,7 +239,7 @@ const device = s => { const j = s.toJSON(); return { endpoint: j.endpoint, p256d
 export async function showNews() {
   const list = news
   if (list.some(n => !n.seen)) api('POST', '/api/news/seen').catch(() => {})
-  const here = h('p', { class: 'quiet' }, '…'), names = { new: 'New videos', comment: 'Comments on my videos, and after mine', ready: 'My videos are ready, or didn’t convert', together: 'Someone starts watching together' }
+  const here = h('p', { class: 'quiet' }, '…'), names = { new: 'New videos', comment: 'Comments on my videos, and after mine', ready: 'My videos are ready, or didn’t convert', together: 'Someone starts watching together', live: 'Someone goes live' }
   dialog(h('h2', {}, 'News'), list.length ? h('ul', { class: 'comments news' }, list.map(n => h('li', { class: n.seen ? '' : 'fresh' }, h('a', { href: n.link, onclick: close }, n.text), h('span', { class: 'quiet' }, ' ' + ago(n.when))))) : h('p', { class: 'quiet' }, 'Nothing new yet.'),
     h('details', {}, h('summary', {}, 'Notifications'), h('div', { class: 'inner' }, here, h('fieldset', { class: 'people' }, h('legend', {}, 'What I want to hear about'),
       Object.entries(names).map(([k, t]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !quiet.includes(k), onchange: e => attempt(async () => { const q = e.target.checked ? quiet.filter(x => x !== k) : [...quiet, k]; await api('PUT', '/api/news/quiet', { quiet: q }); quiet = q }) }), t))))),

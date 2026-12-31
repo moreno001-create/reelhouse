@@ -474,3 +474,49 @@ J
 		t.Errorf("they came back by themselves: %+v", v.Subs)
 	}
 }
+
+func TestOneSize(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s, end := open(t, dir)
+	const boss = "boss:admins"
+	b := clipOf(t, "a.mp4", "-t", "3", "-vf", "scale=1280:720", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac")
+	add := func(more string) string { return s.upload("alice", "a.mp4", b, more) }
+	copies := func(id string, want bool) {
+		t.Helper()
+		v := s.until(id, streamed)
+		made, _ := filepath.Glob(filepath.Join(dir, "videos", id, "hls*"))
+		if want != (v.Streams.Status == Ready) || want != (len(made) > 0) || want == v.One {
+			t.Errorf("copies %v, wanted %v: %+v %v", v.Streams, want, v.One, made)
+		}
+	}
+	plain, single := add(""), add(`,"one":true`)
+	copies(plain, true)
+	copies(single, false)
+
+	s.must("alice", "PUT", "/api/sizes", `{"one":true}`, 403, nil)
+	s.must(boss, "PUT", "/api/sizes", `{}`, 400, nil)
+	s.must(boss, "PUT", "/api/sizes", `{"one":true}`, 204, nil)
+	copies(plain, true) // what's there stays
+	copies(add(""), false)
+	copies(add(`,"one":false`), true)
+
+	// It's kept when the video is made again, until someone asks for the copies.
+	s.must("alice", "POST", "/api/videos/"+single+"/trim", `{"from":0,"to":2}`, 200, nil)
+	s.until(single, func(v Video) bool { return streamed(v) && v.Trimmed != nil })
+	copies(single, false)
+	s.must("alice", "POST", "/api/videos/"+single+"/streams", ``, 200, nil)
+	copies(single, true)
+	s.must("alice", "DELETE", "/api/videos/"+single+"/streams", ``, 200, nil)
+	copies(single, false)
+
+	end()
+	s, end = open(t, dir)
+	defer end()
+	copies(single, false)
+	var all struct{ One bool }
+	s.must("alice", "GET", "/api/all", "", 200, &all)
+	if !all.One {
+		t.Error("the choice wasn't kept")
+	}
+}

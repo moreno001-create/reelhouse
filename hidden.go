@@ -23,6 +23,7 @@ import (
 type Settings struct {
 	Kids   []string    `json:"kids,omitempty"` // they only see the videos marked for kids, and their own
 	Hidden *HiddenLock `json:"hidden,omitempty"`
+	One    bool        `json:"one,omitempty"` // new videos get no smaller copies, unless whoever adds them says so
 }
 
 type HiddenLock struct {

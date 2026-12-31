@@ -198,3 +198,7 @@ body:has(.pickbar) .mini { bottom: 100px; } .storage .buttons > * { white-space:
 .langs { display: grid; gap: 12px; } dialog .row > label { flex: 1; } dialog ol.chosen { padding-left: 24px; }
 @media (max-width: 640px) { #lock { padding: 0 10px; } .knobs { flex-wrap: wrap; } .knobs .when { white-space: nowrap; } .knobs select[aria-label^=Language] { max-width: 84px; } }
 @media (max-width: 640px) { .top:has(#lock:not([hidden])) .brand span { display: none; } }
+.onair { padding: 6px 12px; border-radius: 999px; background: #b3261e; color: #fff; font-weight: 700; text-decoration: none; white-space: nowrap; font-variant-numeric: tabular-nums; } .onair[hidden], #swap[hidden] { display: none; }
+.livemark { display: inline-block; padding: 2px 9px; border-radius: 6px; background: #b3261e; color: #fff; font-size: .8rem; font-weight: 700; line-height: 1.5; vertical-align: middle; } .shot.live { display: grid; place-items: center; }
+.golive form { justify-items: start; } .golive form > label:not(.check), .golive form > .field { width: 100%; }
+@media (max-width: 640px) { #swap, #onair { order: 10; } .top:has(#swap:not([hidden]), #onair:not([hidden])) #search { flex: 1 1 40%; min-width: 0; } .screen:has(video[autoplay]) { min-height: 180px; } }

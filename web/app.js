@@ -3,17 +3,19 @@ import { h, rate, clock, qualityName, languageName, Player, autoNext, shortcuts 
 import { Together } from './together.js'
 import * as more from './more.js'
 import * as groups from './groups.js'
+import * as air from './live.js'
 
 const $ = id => document.getElementById(id)
 export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 export const albums = new Map()   // id -> album
 export const places = new Map()   // video id -> how far this person is: {at, of, done, when}
-export let people = [], hid = null, kids = [] // who can be chosen; what's known of the hidden section; who's a child (for admins)
+export let people = [], hid = null, kids = [], one = false // who can be chosen; what's known of the hidden section; who's a child (for admins); whether new videos get one size only
 let canWrite = false, canTranslate = [] // whether the server can write subtitles, and in which other languages
 export let me = {}, watching = null, pushKey = ''
 let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
 let mini = null             // the video that plays on in the corner
+export const lives = new Map() // who's live now
 const rooms = new Map()      // where people watch something together now
 let clicked = false // a click on a video is being handled: it plays by itself
 
@@ -46,7 +48,7 @@ export function ago(d) {
 }
 const lines = i => Math.min(i.width, i.height) + 'p'
 const channels = n => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' })[n] || n + ' channels'
-const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].includes(v.streams?.status)
+export const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].includes(v.streams?.status)
 export const mine = v => !me.guest && (v.owner === me.name || me.admin)
 const works = sh => sh && (!sh.ends || new Date(sh.ends) > Date.now())
 const who = name => name === me.name ? 'you' : people.find(p => p.name === name)?.shown || name
@@ -133,6 +135,9 @@ const albumChoice = () => {
 const sizes = [[0, 'Keep the original size'], [1440, 'At most 1440p'], [1080, 'At most 1080p'], [720, 'At most 720p'], [480, 'At most 480p']]
 const sizeChoice = (name, value) => h('select', { name }, sizes.map(([n, t]) => h('option', { value: String(n), selected: n === value }, t)))
 
+const copiesChoice = () => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'copies', checked: !one }), h('span', {}, 'Make smaller copies too', h('br'),
+  h('span', { class: 'hint' }, 'The player changes to them when a connection is slow. Without them it’s done sooner and takes less room, but everyone gets the full size.')))
+
 // ---- uploading: in pieces, each checked by the server, two files at a time
 const PIECE = 16 * 1024 * 1024, AT_ONCE = 2
 let serial = 0
@@ -163,11 +168,11 @@ export function choose(files) {
     try { audience = { ...whoOf(d), hidden: d.has('hidden') } } catch (x) { e.preventDefault(); return toast(x.message) }
     localStorage.maxShort = d.get('max')
     fresh.forEach((f, i) => skip[i] || uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
-      maxShort: Number(d.get('max')), keepSource: d.has('keep'), album: d.get('album') || '', ...audience, state: 'waiting' }))
+      maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), album: d.get('album') || '', ...audience, state: 'waiting' }))
     showWork(); pump()
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
     h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))),
-    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')),
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')), copiesChoice(),
     hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: secret }), 'Put it in the hidden section') : '', whoChoice(), secret ? '' : albumChoice(),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
@@ -191,7 +196,7 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
+      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, one: u.one, keepSource: u.keepSource, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -338,7 +343,8 @@ function shelves() {
   const list = going(), all = [...albums.values()].sort((a, b) => b.made.localeCompare(a.made))
   const next = me.guest ? [] : groups.nextEpisodes(), series = [...groups.seriesOf().values()].sort((a, b) => Math.max(...b.map(v => Date.parse(v.added))) - Math.max(...a.map(v => Date.parse(v.added))))
   const past = me.guest ? [] : more.onThisDay(), now = [...rooms.values()].filter(r => shows(videos.get(r.video)) && r.people.length)
-  return [now.length ? row('Watching together now', '', now.map(r => { const v = videos.get(r.video), to = link(v) + '/t/' + r.id; return h('article', { class: 'tile' }, shot(v, to), h('h3', {}, h('a', { href: to }, v.title)), h('p', {}, `${r.people.join(', ')} · `, h('a', { href: to }, 'Join'))) })) : '',
+  const live = air.liveTiles()
+  return [live.length ? row('Live now', '', live) : '', now.length ? row('Watching together now', '', now.map(r => { const v = videos.get(r.video), to = link(v) + '/t/' + r.id; return h('article', { class: 'tile' }, shot(v, to), h('h3', {}, h('a', { href: to }, v.title)), h('p', {}, `${r.people.join(', ')} · `, h('a', { href: to }, 'Join'))) })) : '',
   list.length || next.length ? row('Continue watching', '', [...next.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)), h('p', {}, 'The next episode'))), ...list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)),
     h('p', {}, `${left(places.get(v.id).of - places.get(v.id).at)} · `, h('button', { class: 'link', 'aria-label': `Take “${v.title}” off this list`, onclick: () => forget(v) }, 'Take off'))))]) : '',
   series.length ? row('Series', '', series.map(groups.seriesTile)) : '',
@@ -740,12 +746,12 @@ async function fromFolder() {
     attempt(async () => {
       const files = d.getAll('f')
       if (!files.length) throw new Error('Choose at least one video.')
-      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), keepSource: d.has('keep'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
+      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
       close(); toast(`${count(r.added)} added. They’re converted one after another.`)
     })
   } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, ready.map(f => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !f.twin }), h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), f.twin ? ` · here already: “${f.twin}”` : ''))))),
     foldered ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'albums', checked: true }), 'Make an album of each folder') : '',
-    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), copiesChoice(), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), 'Keep the original files too'),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add them'))))
 }
@@ -836,6 +842,12 @@ export function render() {
   const [, id, album, room, t] = location.hash.match(/^#\/v\/([a-z0-9]+)(?:\/a\/([a-z0-9]+))?(?:\/t\/([a-z0-9]+))?(?:\?t=(\d+))?$/) || []
   if (id && videos.has(id)) return watch(videos.get(id), album, t === undefined ? undefined : Number(t), room)
   leave()
+  if (location.hash !== '#/golive') air.dropPreview()
+  const [, on] = location.hash.match(/^#\/live\/([a-z0-9]+)$/) || []
+  if (on && !lives.has(on) && videos.has(on) && !air.watchingLive(on)) { history.replaceState(null, '', '#/v/' + on); return render() } // it was recorded
+  if (on) { shutMini(); return air.livePage($('view'), on) }
+  air.leaveLive()
+  if (!me.guest && location.hash === '#/golive') return air.goLivePage($('view'))
   if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
   if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
   if (location.hash === '#/hidden' && !me.guest) return groups.hiddenPage($('view'))
@@ -849,18 +861,24 @@ export function render() {
   library(location.hash === '#/trash')
 }
 
+// swap goes between the hidden section and the other videos while that's open.
+const inHidden = () => /^#\/(hidden|series\/[^/]+\/hidden)$/.test(location.hash) || !!videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden
+function swap() { const e = $('swap'), there = inHidden(); e.hidden = !hid?.open; e.textContent = there ? 'All videos' : 'Hidden'; e.href = there ? '#/' : '#/hidden' }
+let wasHidden = false
+
 export async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; canTranslate = all.translate || []
-  videos.clear(); albums.clear(); places.clear(); rooms.clear()
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; one = !!all.one; canTranslate = all.translate || []
+  videos.clear(); albums.clear(); places.clear(); rooms.clear(); lives.clear()
+  for (const x of all.lives || []) lives.set(x.id, x)
   for (const r of all.rooms || []) rooms.set(r.id, r)
   more.setNews(all.news, all.quiet)
   for (const v of all.videos) videos.set(v.id, v)
   for (const a of all.albums) albums.set(a.id, a)
   for (const [id, p] of Object.entries(all.places || {})) places.set(id, p)
   if (mini && !videos.has(mini.id)) shutMini() // it was locked
-  $('lock').hidden = !hid?.open
+  $('lock').hidden = !hid?.open; swap(); wasHidden = inHidden()
   $('tohidden').hidden = !hid
   $('tokids').hidden = !me.admin
   const known = new Set([...uploads.values()].map(u => u.id))
@@ -884,7 +902,7 @@ function signedOut() {
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 // refresh shows what changed, but leaves a page with fields someone may be filling in alone.
-function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/kids'].includes(location.hash)) render() }
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/kids', '#/golive'].includes(location.hash)) render() }
 
 let es
 export function listen() {
@@ -917,9 +935,10 @@ export function listen() {
     const b = watching?.id === id && making(v) && watching.streamsBox.querySelector('.bar')
     if (b) { setBar(b, progress.percent); watching.streamsBox.querySelector('.doing').textContent = doingStreams(v) }
   })
-  es.addEventListener('gone', e => { const x = JSON.parse(e.data); if (x.room) { rooms.delete(x.room); return refresh() } if (x.album) albums.delete(x.album); else { videos.delete(x.id); if (mini?.id === x.id) shutMini() } showWork(); if (watching && !x.id) showNext(); else render() })
+  es.addEventListener('gone', e => { const x = JSON.parse(e.data); if (x.live) { if (lives.delete(x.live)) refresh(); return } if (x.room) { rooms.delete(x.room); return refresh() } if (x.album) albums.delete(x.album); else { videos.delete(x.id); if (mini?.id === x.id) shutMini() } showWork(); if (watching && !x.id) showNext(); else render() })
   es.addEventListener('album', e => { const a = JSON.parse(e.data); albums.set(a.id, a); refresh() })
   es.addEventListener('room', e => { const r = JSON.parse(e.data); rooms.set(r.id, r); if (!watching) refresh() })
+  es.addEventListener('live', e => { const x = JSON.parse(e.data); lives.set(x.id, x); if (!watching) refresh() })
   es.addEventListener('news', e => more.addNews(JSON.parse(e.data)))
   es.addEventListener('seen', more.newsSeen)
   es.addEventListener('place', e => { const { id, place } = JSON.parse(e.data); if (place) places.set(id, place); else places.delete(id); if (mini?.id !== id) refresh() })
@@ -935,12 +954,12 @@ export function listen() {
 $('signin').onclick = signIn
 $('lock').onclick = groups.lock
 $('bell').onclick = () => more.showNews()
-$('menu').onclick = e => { if (e.target.closest('a')) $('menu').hidePopover() }
+$('menu').onclick = e => { const a = e.target.closest('a'); if (!a) return; $('menu').hidePopover(); if (a.hash === location.hash) moved() } // the page it's on already is shown afresh
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (/^#\//.test(e.data?.go)) location.hash = e.data.go }) // a notification was pressed
 $('upload').onclick = () => $('files').click()
 $('files').onchange = e => { choose(e.target.files); e.target.value = '' }
-$('search').oninput = () => { listenFor($('search').value.trim()); if (/^#\/[va]\//.test(location.hash)) location.hash = '#/'; else render() }
-const moved = () => { if (more.picking) more.pick(false); showWork(); render(); scrollTo(0, 0) }
+$('search').oninput = () => { listenFor($('search').value.trim()); if (/^#\/([va]|live)\//.test(location.hash)) location.hash = '#/'; else render() }
+const moved = () => { if (inHidden() !== wasHidden) { wasHidden = !wasHidden; $('search').value = ''; listenFor('') } swap(); if (more.picking) more.pick(false); showWork(); render(); scrollTo(0, 0) }
 addEventListener('hashchange', moved)
 // open shows a video during the click itself, not after it as following the link would: Safari only lets a video start by
 // itself then.
