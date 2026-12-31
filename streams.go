@@ -100,6 +100,12 @@ func streamArgs(in *Info, qs []Quality, src, dir string, threads int) []string {
 		args = append(args, "-c:v:"+n, "libx264", "-preset:v:"+n, "veryfast", "-crf:v:"+n, "21", "-maxrate:v:"+n, strconv.FormatInt(q.max, 10), "-bufsize:v:"+n, strconv.FormatInt(q.max*2, 10),
 			"-profile:v:"+n, "high", "-g:v:"+n, "9999", "-sc_threshold:v:"+n, "0", "-force_key_frames:v:"+n, "source", "-threads:v:"+n, strconv.Itoa(threads))
 	}
+	return append(args, hlsArgs(in, streams, dir)...)
+}
+
+// hlsArgs are the end of ffmpeg's: the sound, and the pieces.
+func hlsArgs(in *Info, streams []string, dir string) []string {
+	var args []string
 	if in.audioIndex >= 0 {
 		if in.audioCodec == "aac" {
 			args = append(args, "-c:a", "copy")
@@ -301,7 +307,7 @@ func (l *Library) makeStreams(ctx context.Context, id string) {
 		}
 		l.mu.Unlock()
 		var last time.Time
-		if err := run(ctx2, streamArgs(in, qs, src, part, max(1, l.threads/2)), in.Duration, func(p Progress) {
+		if err := l.makeQualities(ctx2, in, qs, id, part, func(p Progress) {
 			if time.Since(last) < 400*time.Millisecond && p.Percent < 100 {
 				return
 			}
@@ -312,7 +318,7 @@ func (l *Library) makeStreams(ctx context.Context, id string) {
 				s := *l.videos[id].Streams // the pages may be reading the old one
 				s.Progress = &p
 				l.videos[id].Streams = &s
-				l.events.Send("streams", map[string]any{"id": id, "progress": p})
+				l.tellProgress("streams", l.videos[id], p)
 			}
 		}); err != nil {
 			return err
@@ -338,7 +344,7 @@ func (l *Library) makeStreams(ctx context.Context, id string) {
 	case ctx.Err() != nil: // the program is stopping: made again after it starts
 		s = &Streams{Status: Queued}
 	case err != nil:
-		log.Printf("%s (%s): no more qualities: %v", v.Title, id, err)
+		log.Printf("%s (%s): no more qualities: %v", v.name(), id, err)
 		s = &Streams{Status: Failed, Error: sentence(err)}
 	case len(qs) < 2:
 		s = &Streams{Status: None}
@@ -361,7 +367,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, p Person) error 
 	if err != nil {
 		return err
 	}
-	return s.streamFile(w, r, v, "private, max-age=86400") // its address changes when it does
+	return s.streamFile(w, r, v, v.cached("private, max-age=86400")) // its address changes when it does
 }
 
 // makeQualities makes them (again); removeQualities stops that, or deletes them to free their space.

@@ -2,13 +2,15 @@
 import { h, rate, clock, qualityName, languageName, Player, autoNext, shortcuts } from './player.js'
 import { Together } from './together.js'
 import * as more from './more.js'
+import * as groups from './groups.js'
 
 const $ = id => document.getElementById(id)
 export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 export const albums = new Map()   // id -> album
-const places = new Map()   // video id -> how far this person is: {at, of, done, when}
-let people = [], canWrite = false // who can be chosen; whether the server can write subtitles
+export const places = new Map()   // video id -> how far this person is: {at, of, done, when}
+export let people = [], hid = null, kids = [] // who can be chosen; what's known of the hidden section; who's a child (for admins)
+let canWrite = false, canTranslate = [] // whether the server can write subtitles, and in which other languages
 export let me = {}, watching = null, pushKey = ''
 let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
 let mini = null             // the video that plays on in the corner
@@ -48,7 +50,7 @@ const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].i
 export const mine = v => !me.guest && (v.owner === me.name || me.admin)
 const works = sh => sh && (!sh.ends || new Date(sh.ends) > Date.now())
 const who = name => name === me.name ? 'you' : people.find(p => p.name === name)?.shown || name
-const marks = v => me.guest ? '' : [v.only?.length ? 'only for ' + (v.only.map(who).filter(n => n !== 'you' || v.owner !== me.name).join(', ')) : v.private && me.public ? 'only people with an account' : '', works(v.share) ? 'shared with a link' : ''].filter(Boolean).join(' · ')
+export const marks = v => me.guest ? '' : [v.only?.length ? 'only for ' + (v.only.map(who).filter(n => n !== 'you' || v.owner !== me.name).join(', ')) : v.private && me.public ? 'only people with an account' : '', works(v.share) ? 'shared with a link' : '', v.kids && kids.length && me.admin ? 'for kids' : ''].filter(Boolean).join(' · ')
 const likes = v => [v.hearts?.length ? `♥ ${v.hearts.length}` : '', v.comments?.length ? `${v.comments.length} ${v.comments.length === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' · ')
 export const shows = v => v && !v.deleted && v.result
 export const mineAlbum = a => !me.guest && (a.owner === me.name || me.admin)
@@ -71,7 +73,7 @@ function doing(v) {
   if (v.status === 'queued') return v.place > 1 ? `Waiting to convert, number ${v.place} in line` : 'Next to convert'
   const p = v.progress || { percent: 0 }
   const verb = v.plan?.mode === 'copy' ? 'Preparing' : 'Converting'
-  return [`${verb} ${Math.floor(p.percent)}%`, p.speed ? `${p.speed.toFixed(1)}× real time` : '', p.fps ? `${Math.round(p.fps)} frames/s` : '',
+  return [`${verb} ${Math.floor(p.percent)}%`, p.chip ? 'on the video chip' : '', p.speed ? `${p.speed.toFixed(1)}× real time` : '', p.fps ? `${Math.round(p.fps)} frames/s` : '',
     p.size ? `${size(p.size)} written` : '', left(p.left)].filter(Boolean).join(' · ')
 }
 
@@ -135,7 +137,7 @@ const sizeChoice = (name, value) => h('select', { name }, sizes.map(([n, t]) => 
 const PIECE = 16 * 1024 * 1024, AT_ONCE = 2
 let serial = 0
 
-function choose(files) {
+export function choose(files) {
   files = [...files].filter(f => f.size)
   if (!files.length) return
   // A file that was partly uploaded before goes on where it stopped.
@@ -154,10 +156,11 @@ function choose(files) {
     notes[i].replaceChildren(`This one is here already: “${v.title}”${v.deleted ? ', in the trash' : ''}. `, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: e => { skip[i] = e.target.checked } }), 'Skip it'))
     notes[i].hidden = false
   }))
+  const secret = hid?.open && location.hash.startsWith('#/hidden')
   dialog(h('form', { method: 'dialog', onsubmit: e => {
     const d = new FormData(e.target)
     let audience
-    try { audience = whoOf(d) } catch (x) { e.preventDefault(); return toast(x.message) }
+    try { audience = { ...whoOf(d), hidden: d.has('hidden') } } catch (x) { e.preventDefault(); return toast(x.message) }
     localStorage.maxShort = d.get('max')
     fresh.forEach((f, i) => skip[i] || uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
       maxShort: Number(d.get('max')), keepSource: d.has('keep'), album: d.get('album') || '', ...audience, state: 'waiting' }))
@@ -165,7 +168,7 @@ function choose(files) {
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
     h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))),
     h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')),
-    whoChoice(), albumChoice(),
+    hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: secret }), 'Put it in the hidden section') : '', whoChoice(), secret ? '' : albumChoice(),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
     total > free ? h('p', { class: 'error' }, `Only ${size(free)} is free on the server.`) : '',
@@ -188,7 +191,7 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private, only: u.only, album: u.album })).id
+      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -269,10 +272,11 @@ function bar(label) { return h('div', { class: 'bar', role: 'progressbar', 'aria
 function setBar(b, percent) { b.firstChild.style.width = percent + '%'; b.setAttribute('aria-valuenow', Math.floor(percent)) }
 
 function jobs() {
-  const out = [...uploads.entries()].map(([key, u]) => ({ key, u }))
+  const there = hid?.open && location.hash === '#/hidden' // what's hidden is named only there
+  const out = [...uploads.entries()].filter(([, u]) => !u.hidden || there).map(([key, u]) => ({ key, u }))
   const order = { converting: 0, queued: 1, checking: 2 }
-  const v = [...videos.values()].filter(v => busy(v)).sort((a, b) => order[a.status] - order[b.status] || a.place - b.place)
-  const s = [...videos.values()].filter(making).sort((a, b) => a.streams.status.localeCompare(b.streams.status))
+  const v = [...videos.values()].filter(v => busy(v) && (!v.hidden || there)).sort((a, b) => order[a.status] - order[b.status] || a.place - b.place)
+  const s = [...videos.values()].filter(v => making(v) && (!v.hidden || there)).sort((a, b) => a.streams.status.localeCompare(b.streams.status))
   return [...out, ...v.map(v => ({ key: 'v' + v.id, v })), ...s.map(v => ({ key: 's' + v.id, v, streams: true }))]
 }
 
@@ -324,7 +328,7 @@ export function shot(v, to = link(v)) {
 }
 
 // going lists the videos this person began and didn't finish, the last one first.
-const going = () => [...places].filter(([id, p]) => !p.done && p.at > 10 && shows(videos.get(id))).sort((a, b) => b[1].when.localeCompare(a[1].when)).slice(0, 12).map(([id]) => videos.get(id))
+const going = () => [...places].filter(([id, p]) => !p.done && p.at > 10 && shows(videos.get(id)) && !videos.get(id).hidden).sort((a, b) => b[1].when.localeCompare(a[1].when)).slice(0, 12).map(([id]) => videos.get(id))
 const forget = v => attempt(() => api('DELETE', `/api/videos/${v.id}/place`))
 
 function row(title, extra, tiles) {
@@ -332,10 +336,12 @@ function row(title, extra, tiles) {
 }
 function shelves() {
   const list = going(), all = [...albums.values()].sort((a, b) => b.made.localeCompare(a.made))
+  const next = me.guest ? [] : groups.nextEpisodes(), series = [...groups.seriesOf().values()].sort((a, b) => Math.max(...b.map(v => Date.parse(v.added))) - Math.max(...a.map(v => Date.parse(v.added))))
   const past = me.guest ? [] : more.onThisDay(), now = [...rooms.values()].filter(r => shows(videos.get(r.video)) && r.people.length)
   return [now.length ? row('Watching together now', '', now.map(r => { const v = videos.get(r.video), to = link(v) + '/t/' + r.id; return h('article', { class: 'tile' }, shot(v, to), h('h3', {}, h('a', { href: to }, v.title)), h('p', {}, `${r.people.join(', ')} · `, h('a', { href: to }, 'Join'))) })) : '',
-  list.length ? row('Continue watching', '', list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)),
-    h('p', {}, `${left(places.get(v.id).of - places.get(v.id).at)} · `, h('button', { class: 'link', 'aria-label': `Take “${v.title}” off this list`, onclick: () => forget(v) }, 'Take off'))))) : '',
+  list.length || next.length ? row('Continue watching', '', [...next.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)), h('p', {}, 'The next episode'))), ...list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)),
+    h('p', {}, `${left(places.get(v.id).of - places.get(v.id).at)} · `, h('button', { class: 'link', 'aria-label': `Take “${v.title}” off this list`, onclick: () => forget(v) }, 'Take off'))))]) : '',
+  series.length ? row('Series', '', series.map(groups.seriesTile)) : '',
   past.length ? row('On this day', '', past.map(({ v, text }) => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)), h('p', {}, text)))) : '',
   all.length || !me.guest && videos.size ? row('Albums', me.guest ? '' : h('button', { onclick: () => editAlbum() }, 'New album'), all.length ? all.map(albumTile) : h('p', { class: 'quiet' }, 'Put videos together, like a trip or a birthday.')) : '']
 }
@@ -360,17 +366,22 @@ function listenFor(q) {
   }, 300)
 }
 function saidShelf() {
-  const list = heard.q === $('search').value.trim() ? heard.list.filter(f => shows(videos.get(f.id))) : []
+  const list = heard.q === $('search').value.trim() ? heard.list.filter(f => shows(videos.get(f.id)) && !videos.get(f.id).hidden) : []
   if (!list.length) return ''
   return h('section', { class: 'said' }, h('h2', {}, 'Said in the videos'), list.map(f => { const v = videos.get(f.id); return h('article', {}, shot(v, link(v, null, f.said[0].at)), h('div', {}, h('h3', {}, h('a', { href: link(v) }, v.title)),
     f.said.map(x => h('p', {}, h('a', { href: link(v, null, x.at) || '' }, clock(x.at)), ' ', x.text)))) }))
 }
 
+// tile is a video in a list.
+export const tile = v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)), h('p', {}, [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')))
+
 function library(trash) {
   trash &&= !me.guest
   const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean)
-  const all = [...videos.values()].filter(v => !!v.deleted === trash)
-  const list = all.filter(v => { const t = `${v.title} ${v.description} ${v.ownerName} ${v.source?.video || ''}`.toLowerCase(); return words.every(w => t.includes(w)) })
+  const all = [...videos.values()].filter(v => !!v.deleted === trash && (trash || !v.hidden))
+  const choosing = more.picking && !me.guest, grouped = trash || words.length || choosing ? new Map() : groups.seriesOf() // episodes are in their series
+  const apart = all.filter(v => grouped.has(v.episode?.key)).length
+  const list = all.filter(v => !grouped.has(v.episode?.key)).filter(v => { const t = `${v.title} ${v.description} ${v.ownerName} ${v.source?.video || ''}`.toLowerCase(); return words.every(w => t.includes(w)) })
   const by = { new: (a, b) => b.added.localeCompare(a.added), old: (a, b) => a.added.localeCompare(b.added), name: (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }),
     big: (a, b) => (b.result?.size || 0) - (a.result?.size || 0), long: (a, b) => (b.source?.duration || 0) - (a.source?.duration || 0) }
   list.sort(by[sort] || by.new)
@@ -386,15 +397,14 @@ function library(trash) {
   const choice = h('select', { 'aria-label': 'Order', onchange: e => { sort = localStorage.sort = e.target.value; render() } },
     [['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'By title'], ['long', 'Longest first'], ['big', 'Largest first']].map(([v, t]) => h('option', { value: v, selected: v === sort }, t)))
   const rows = [...document.querySelectorAll('.row-of')].map(e => e.scrollLeft), found = words.length && !trash ? saidShelf() : ''
-  const choosing = more.picking && !me.guest
   $('view').replaceChildren(...(words.length || trash || choosing ? [] : shelves()).filter(Boolean),
-    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${count(list.length)}${me.guest ? '' : ` · ${size(free)} free on the server`}`), h('div', { class: 'row' }, me.admin && !trash && !words.length ? h('button', { onclick: fromFolder }, 'Add from a folder') : '', me.guest || !list.length || choosing ? '' : h('button', { onclick: () => more.pick(true) }, 'Choose several'), choice)),
+    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${count(list.length)}${apart ? `, and ${apart} in series` : ''}${me.guest ? '' : ` · ${size(free)} free on the server`}`), h('div', { class: 'row' }, me.admin && !trash && !words.length ? h('button', { onclick: fromFolder }, 'Add from a folder') : '', me.guest || !list.length || choosing ? '' : h('button', { onclick: () => more.pick(true) }, 'Choose several'), choice)),
     list.length ? h('div', { class: 'grid' }, list.map(v => h('article', { class: 'tile' }, choosing ? more.pickShot(v) : shot(v), h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
       h('p', {}, trash ? `Deleted ${ago(v.deleted)}` : [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')),
       likes(v) && !trash ? h('p', {}, likes(v)) : '',
       h('p', {}, v.source ? (v.plan.mode === 'copy' ? `${v.source.video} ${lines(v.source)}` : codecs(v).split(', sound')[0].split(', AAC')[0]) : ''),
       trash && mine(v) && !choosing ? h('div', { class: 'row' }, small('Put back', () => restore(v)), small('Delete for good', () => erase(v))) : '')))
-      : found ? '' : h('p', { class: 'quiet' }, 'Nothing matches that search.'), found, choosing ? more.pickBar(list, trash) : '')
+      : found || apart ? '' : h('p', { class: 'quiet' }, 'Nothing matches that search.'), found, choosing ? more.pickBar(list, trash) : '')
   document.querySelectorAll('.row-of').forEach((e, i) => { e.scrollLeft = rows[i] || 0 })
 }
 
@@ -421,7 +431,7 @@ function leave() {
   watching = null
   leaveRoom(w)
   const { player } = w, { video } = player
-  if (!player.v || video.paused || video.ended || player.away) return player.close()
+  if (!player.v || video.paused || video.ended || player.away || !videos.has(w.id)) return player.close()
   // It plays on in the corner, in the same element.
   mini = w
   player.small = true
@@ -465,7 +475,9 @@ function streamsPanel(v) {
 function after(w) {
   const a = albums.get(w.album)
   if (a) { const list = inAlbum(a).filter(shows); return { a, list, here: list.findIndex(v => v.id === w.id) } }
-  const list = [...videos.values()].filter(v => shows(v) || v.id === w.id && !v.deleted).sort((a, b) => b.added.localeCompare(a.added))
+  const self = videos.get(w.id), series = self && groups.inSeries(self)
+  if (series) { const list = series.filter(v => shows(v) || v.id === w.id); return { series, list, here: list.findIndex(v => v.id === w.id) } }
+  const list = [...videos.values()].filter(v => (shows(v) || v.id === w.id && !v.deleted) && !!v.hidden === !!self?.hidden).sort((a, b) => b.added.localeCompare(a.added))
   return { list, here: list.findIndex(v => v.id === w.id) }
 }
 function following(w) {
@@ -477,15 +489,15 @@ function following(w) {
 // showNext fills the list beside the player. Without an album it goes on from the video that's open, so each click moves
 // on to one not seen yet.
 function showNext() {
-  const w = watching, { a, list, here } = after(w), shown = a ? list : [...list.slice(here + 1), ...list.slice(0, Math.max(0, here))].slice(0, 30)
-  const now = JSON.stringify([a?.title, w.id, autoNext.on, shown.map(v => [v.id, v.title, v.picture, marks(v), Math.floor((places.get(v.id)?.at || 0) / 30)])])
+  const w = watching, { a, series, list, here } = after(w), shown = a || series ? list : [...list.slice(here + 1), ...list.slice(0, Math.max(0, here))].slice(0, 30)
+  const now = JSON.stringify([a?.title, series?.[0].episode, w.id, autoNext.on, shown.map(v => [v.id, v.title, v.picture, marks(v), Math.floor((places.get(v.id)?.at || 0) / 30)])])
   if (now === w.nextShown) return
   w.nextShown = now
   w.next.hidden = !shown.length
-  w.next.replaceChildren(a ? h('h2', {}, h('a', { href: '#/a/' + a.id }, a.title)) : h('h2', {}, 'More videos'),
+  w.next.replaceChildren(a ? h('h2', {}, h('a', { href: '#/a/' + a.id }, a.title)) : series ? h('h2', {}, h('a', { href: `#/series/${encodeURIComponent(series[0].episode.key)}${series[0].hidden ? '/hidden' : ''}` }, series[0].episode.series)) : h('h2', {}, 'More videos'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: autoNext.on, onchange: e => { autoNext.on = e.target.checked } }), 'Play the next one by itself'),
     ...shown.map(v => h('article', { class: v.id === w.id ? 'here' : '' }, shot(v, link(v, a)), h('div', {}, h('h3', {}, h('a', { href: link(v, a), 'aria-current': v.id === w.id ? 'true' : undefined }, v.title)),
-      h('p', {}, [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
+      h('p', {}, series ? groups.code(v.episode) : [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
 }
 
 // keep tells the server how far this person is; guests' own browsers keep it.
@@ -498,23 +510,25 @@ function begunAt(v) {
   return p && !p.done && p.at > 5 && p.at < v.result.duration - 5 ? p.at : 0
 }
 
+const wordsOf = v => JSON.stringify([v.subs?.version, (v.subs?.others || []).filter(o => o.status === 'ready').map(o => o.version)])
+
 function watch(v, album, t, room) {
   if (!watching) {
     const box = (tag, c, more) => h(tag, { class: c, ...more })
     const old = mini, screen = old?.screen || box('div', 'screen'), quality = old?.quality || box('div', 'quality', { hidden: true })
     if (old) { mini = null; old.player.small = false; screen.replaceChildren(old.player.frame); $('mini').hidden = true; $('mini').replaceChildren() }
-    watching = Object.assign(old || { screen, quality, player: new Player(screen, quality) }, { nextShown: '', talked: undefined, room: null, roomBox: box('section', 'panel', { hidden: true }), chapters: box('section', 'panel'), read: box('section', 'panel', { hidden: true }), trim: box('section', 'panel', { hidden: true }), head: box('div', 'head'), about: box('p', 'about'), state: box('div', 'panel'), talk: box('section', 'panel'), subs: box('section', 'panel'),
+    watching = Object.assign(old || { screen, quality, player: new Player(screen, quality) }, { nextShown: '', talked: undefined, room: null, roomBox: box('section', 'panel', { hidden: true }), chapters: box('section', 'panel'), intro: box('section', 'panel'), read: box('section', 'panel', { hidden: true }), trim: box('section', 'panel', { hidden: true }), head: box('div', 'head'), about: box('p', 'about'), state: box('div', 'panel'), talk: box('section', 'panel'), subs: box('section', 'panel'),
       streamsBox: box('section', 'panel'), facts: box('section', 'panel'), next: box('aside', 'next', { 'aria-label': 'More videos' }) })
     const w = watching
     $('view').replaceChildren(h('div', { class: 'watch' }, h('div', { class: 'part' }, screen, quality, w.trim, w.head, w.about), w.next,
-      h('div', { class: 'part more' }, w.state, w.roomBox, w.chapters, w.read, w.talk, w.subs, w.streamsBox, w.facts)))
+      h('div', { class: 'part more' }, w.state, w.roomBox, w.chapters, w.intro, w.read, w.talk, w.subs, w.streamsBox, w.facts)))
   }
   const w = watching
   if (w.id !== v.id) { w.id = v.id; w.plays = undefined; w.streams = undefined; w.made = undefined; w.trim.hidden = true; w.talked = undefined; w.talk.replaceChildren(); w.asked = t }
   else if (t !== undefined && t !== w.asked) { w.asked = t; w.player.video.currentTime = t; w.player.begin() }
   w.album = album
   if (w.room && w.room.id !== room) leaveRoom(w)
-  document.title = `${v.title} · Reelhouse`
+  document.title = v.hidden ? 'Reelhouse' : `${v.title} · Reelhouse` // the browser's history keeps titles
   showNext()
 
   // The player stays as it is while other things about the video change.
@@ -531,11 +545,11 @@ function watch(v, album, t, room) {
     }
     w.plays = plays
     w.streams = plays && streams
-    w.words = v.subs?.version
+    w.words = wordsOf(v)
   } else if (w.player.v) { // subtitles and timeline pictures come in while it plays
-    w.player.v = { ...w.player.v, subs: v.subs, preview: v.preview, chapters: v.chapters }
+    w.player.v = { ...w.player.v, subs: v.subs, preview: v.preview, chapters: v.chapters, intro: v.intro }
     w.player.marks?.()
-    if (w.words !== v.subs?.version) { w.words = v.subs?.version; w.player.subtitles() }
+    if (w.words !== wordsOf(v)) { w.words = wordsOf(v); w.player.subtitles() }
   }
 
   if (room && plays && !w.room && !me.guest) w.room = new Together(room, w.player, w.roomBox, () => { const v = videos.get(w.id); leaveRoom(w); if (watching === w && v) { history.replaceState(null, '', link(v)); render() } })
@@ -544,8 +558,8 @@ function watch(v, album, t, room) {
   w.head.replaceChildren(h('div', {}, h('h1', {}, v.title), h('p', { class: 'quiet' }, [v.ownerName ? `${v.ownerName} added it ${ago(v.added)}` : `Added ${ago(v.added)}`, marks(v), v.recorded ? `filmed ${new Date(v.recorded).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''].filter(Boolean).join(' · '))),
     h('div', { class: 'buttons' }, v.deleted ? (mine(v) ? [h('button', { onclick: () => restore(v) }, 'Put back'), h('button', { class: 'bad', onclick: () => erase(v) }, 'Delete for good')] : [])
       : [me.guest ? '' : h('button', { class: 'heart', 'aria-pressed': String(loved), 'aria-label': `Like it (${hearts.length})`, title: hearts.length ? 'Liked by ' + hearts.map(who).join(', ') : 'Like it', onclick: () => attempt(() => api(loved ? 'DELETE' : 'POST', `/api/videos/${v.id}/heart`)) }, loved ? '♥' : '♡', hearts.length ? ` ${hearts.length}` : ''),
-        mine(v) && v.result ? h('button', { onclick: () => share('videos', v) }, works(v.share) ? 'Shared' : 'Share') : '', me.guest ? '' : h('button', { onclick: () => toAlbum(v) }, 'Album'),
-        mine(v) && v.status === 'ready' ? h('button', { onclick: () => trimmer(v) }, 'Trim') : '', !me.guest && v.result && v.status === 'ready' ? [h('button', { onclick: () => trimmer(v, true) }, 'Clip'), w.room ? '' : h('button', { onclick: () => together(v) }, 'Watch together')] : '',
+        mine(v) && v.result && !v.hidden ? h('button', { onclick: () => share('videos', v) }, works(v.share) ? 'Shared' : 'Share') : '', me.guest || v.hidden ? '' : h('button', { onclick: () => toAlbum(v) }, 'Album'),
+        mine(v) && v.status === 'ready' ? h('button', { onclick: () => trimmer(v) }, 'Trim') : '', !me.guest && v.result && v.status === 'ready' ? [h('button', { onclick: () => trimmer(v, true) }, 'Clip'), w.room || v.hidden ? '' : h('button', { onclick: () => together(v) }, 'Watch together')] : '',
         v.result ? h('button', { onclick: () => more.download(v) }, 'Download') : '',
         mine(v) ? h('button', { onclick: () => edit(v) }, 'Edit') : '', mine(v) ? h('button', { class: 'bad', onclick: () => remove(v) }, 'Delete') : '']))
   w.about.textContent = v.description
@@ -561,6 +575,9 @@ function watch(v, album, t, room) {
   const parts = more.chaptersPanel(v, w.player)
   w.chapters.hidden = !parts
   w.chapters.replaceChildren(...(parts || []))
+  const opening = groups.introPanel(v, w.player)
+  w.intro.hidden = !opening
+  w.intro.replaceChildren(...(opening || []))
   more.readAlong(w.read, v, w.player)
   const words = subsPanel(v)
   w.subs.hidden = !words
@@ -618,7 +635,7 @@ function subsPanel(v) {
     return [head, h('p', { class: 'quiet' }, `The server is listening to the video and writing them. ${Math.floor(s.percent || 0)}%`), b, mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => dropSubs(v) }, 'Stop')) : '']
   }
   if (s?.status === 'ready') return [head, h('p', { class: 'quiet' }, s.own ? 'From someone’s own file.' : `Written by the server${s.lang ? `, in ${languageName(s.lang)}` : ''}. It mishears things now and then.`, ' Turn them on in the player.'),
-    h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/subtitles.vtt?v=${s.version}`, download: v.title + '.vtt' }, 'Download'), mine(v) ? [make('Write again…'), ...own, h('button', { class: 'bad', onclick: () => confirmThen('Delete the subtitles?', 'They can be written again later.', 'Delete the subtitles', () => dropSubs(v)) }, 'Delete')] : '')]
+    h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/subtitles.vtt?v=${s.version}`, download: v.title + '.vtt' }, 'Download'), mine(v) ? [make('Write again…'), ...own, h('button', { class: 'bad', onclick: () => confirmThen('Delete the subtitles?', 'They can be written again later.', 'Delete the subtitles', () => dropSubs(v)) }, 'Delete')] : ''), groups.translations(v, canTranslate)]
   const text = s?.status === 'failed' ? s.error : s?.status === 'none' ? 'There are none.' : listen ? s?.error || 'They’re written when the server has nothing else to do.' : 'There are none yet.'
   return [head, h('p', { class: s?.status === 'failed' ? 'error' : 'quiet' }, text), mine(v) ? h('div', { class: 'buttons' }, make('Write them now…'), ...own) : '']
 }
@@ -691,7 +708,7 @@ function toAlbum(v) {
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
 }
 function addVideos(a) {
-  const list = [...videos.values()].filter(v => !v.deleted && !a.videos.includes(v.id)).sort((x, y) => y.added.localeCompare(x.added))
+  const list = [...videos.values()].filter(v => !v.deleted && !v.hidden && !a.videos.includes(v.id)).sort((x, y) => y.added.localeCompare(x.added))
   dialog(h('form', { method: 'dialog', onsubmit: e => { const ids = new FormData(e.target).getAll('v'); if (ids.length) attempt(() => api('POST', `/api/albums/${a.id}/videos`, { videos: ids })) } }, h('h2', {}, `Add videos to “${a.title}”`),
     list.length ? h('div', { class: 'chosen' }, list.map(v => h('label', { class: 'check pick' }, h('input', { type: 'checkbox', name: 'v', value: v.id }), v.picture ? h('img', { src: `/media/${v.id}/picture.jpg?v=${v.picture}`, alt: '', loading: 'lazy' }) : h('i'), h('span', {}, v.title)))) : h('p', { class: 'quiet' }, 'All videos are in it already.'),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add'))))
@@ -723,12 +740,12 @@ async function fromFolder() {
     attempt(async () => {
       const files = d.getAll('f')
       if (!files.length) throw new Error('Choose at least one video.')
-      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), keepSource: d.has('keep'), albums: d.has('albums'), ...whoOf(d) })
+      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), keepSource: d.has('keep'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
       close(); toast(`${count(r.added)} added. They’re converted one after another.`)
     })
   } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, ready.map(f => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !f.twin }), h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), f.twin ? ` · here already: “${f.twin}”` : ''))))),
     foldered ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'albums', checked: true }), 'Make an album of each folder') : '',
-    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), whoChoice(),
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), 'Keep the original files too'),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add them'))))
 }
@@ -799,13 +816,17 @@ function edit(v) {
     e.preventDefault()
     const d = new FormData(e.target)
     attempt(async () => {
-      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), ...whoOf(d) })
-      if (d.has('picture')) await api('POST', `/api/videos/${v.id}/picture`, { at })
+      const who = whoOf(d), away = d.has('hidden') && !v.hidden
+      if (d.has('picture')) await api('POST', `/api/videos/${v.id}/picture`, { at }) // first: it may be out of sight after this
+      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), ...who, ...groups.seriesFrom(d, v), ...(hid?.set ? { hidden: d.has('hidden') } : {}), ...(me.admin && d.has('hasKids') ? { kids: d.has('kids') } : {}) })
       close()
+      if (away) { if (!hid.open) location.hash = '#/'; toast('It’s in the hidden section now.') }
     })
   } }, h('h2', {}, 'Edit video'), h('label', {}, 'Title', h('input', { type: 'text', name: 'title', value: v.title, maxlength: '200', required: true })),
     h('label', {}, 'Description', h('textarea', { name: 'description', rows: '5', maxlength: '5000' }, v.description)),
-    whoChoice(v),
+    whoChoice(v), groups.seriesFields(v),
+    me.admin && kids.length && !v.hidden ? h('label', { class: 'check' }, h('input', { type: 'hidden', name: 'hasKids', value: '1' }), h('input', { type: 'checkbox', name: 'kids', checked: !!v.kids }), 'Kids may watch it') : '',
+    hid?.set ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: !!v.hidden }), h('span', {}, 'In the hidden section', h('br'), h('span', { class: 'hint' }, 'It leaves its albums, and its link and news go. It’s seen only by who opens the section.'))) : '',
     player ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'picture' }), h('span', {}, `Use the picture at ${clock(at)} as its cover`, h('br'), h('span', { class: 'hint' }, 'To choose another, pause the video there first.'))) : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
 }
@@ -817,6 +838,10 @@ export function render() {
   leave()
   if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
   if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
+  if (location.hash === '#/hidden' && !me.guest) return groups.hiddenPage($('view'))
+  if (location.hash === '#/kids' && me.admin) return groups.kidsPage($('view'))
+  const [, key, secret] = location.hash.match(/^#\/series\/([^/]+)(\/hidden)?$/) || []
+  if (key) return groups.seriesPage($('view'), decodeURIComponent(key), !!secret)
   if (location.hash === '#/shared') { history.replaceState(null, '', '#/'); if (!me.guest) more.takeShared().then(f => f.length ? choose(f) : toast('That didn’t come through. Try sharing it again.')) }
   const [, a] = location.hash.match(/^#\/a\/([a-z0-9]+)$/) || []
   if (a && albums.has(a)) return albumPage(albums.get(a))
@@ -824,16 +849,20 @@ export function render() {
   library(location.hash === '#/trash')
 }
 
-async function load() {
+export async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; canTranslate = all.translate || []
   videos.clear(); albums.clear(); places.clear(); rooms.clear()
   for (const r of all.rooms || []) rooms.set(r.id, r)
   more.setNews(all.news, all.quiet)
   for (const v of all.videos) videos.set(v.id, v)
   for (const a of all.albums) albums.set(a.id, a)
   for (const [id, p] of Object.entries(all.places || {})) places.set(id, p)
+  if (mini && !videos.has(mini.id)) shutMini() // it was locked
+  $('lock').hidden = !hid?.open
+  $('tohidden').hidden = !hid
+  $('tokids').hidden = !me.admin
   const known = new Set([...uploads.values()].map(u => u.id))
   for (const u of all.uploads || []) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
   $('upload').hidden = $('more').hidden = $('bell').hidden = me.guest
@@ -855,15 +884,18 @@ function signedOut() {
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 // refresh shows what changed, but leaves a page with fields someone may be filling in alone.
-function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights'].includes(location.hash)) render() }
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/kids'].includes(location.hash)) render() }
 
-function listen() {
-  const es = new EventSource('/api/events')
+let es
+export function listen() {
+  es?.close()
+  es = new EventSource('/api/events')
+  const now_ = es
   es.addEventListener('hello', () => { $('offline').hidden = true; load().catch(e => toast(e.message)) })
   es.addEventListener('video', e => {
     const v = JSON.parse(e.data), was = videos.get(v.id)
     videos.set(v.id, v)
-    if (was && was.status !== 'ready' && v.status === 'ready' && v.owner === me.name) toast(`“${v.title}” is ready to watch.`)
+    if (was && was.status !== 'ready' && v.status === 'ready' && v.owner === me.name && (!v.hidden || location.hash === '#/hidden')) toast(v.hidden ? 'The video is ready to watch.' : `“${v.title}” is ready to watch.`) // it stays a moment on the next page
     showWork()
     if (watching?.id === v.id) render(); else refresh()
   })
@@ -893,6 +925,7 @@ function listen() {
   es.addEventListener('place', e => { const { id, place } = JSON.parse(e.data); if (place) places.set(id, place); else places.delete(id); if (mini?.id !== id) refresh() })
   es.onerror = async () => {
     const e = await api('GET', '/api/all').catch(e => e)
+    if (es !== now_) return // another connection took over
     if (e?.status === 401) { es.close(); return signedOut() }
     $('offline').hidden = false
     if (es.readyState === EventSource.CLOSED) setTimeout(listen, 4000)
@@ -900,6 +933,7 @@ function listen() {
 }
 
 $('signin').onclick = signIn
+$('lock').onclick = groups.lock
 $('bell').onclick = () => more.showNews()
 $('menu').onclick = e => { if (e.target.closest('a')) $('menu').hidePopover() }
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (/^#\//.test(e.data?.go)) location.hash = e.data.go }) // a notification was pressed

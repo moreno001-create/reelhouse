@@ -51,6 +51,7 @@ type Plan struct {
 
 // Progress is how far a conversion is.
 type Progress struct {
+	Chip    bool    `json:"chip,omitempty"` // the computer's video chip does it
 	Percent float64 `json:"percent"`
 	FPS     float64 `json:"fps"`
 	Speed   float64 `json:"speed"` // times real time

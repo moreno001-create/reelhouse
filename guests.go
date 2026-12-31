@@ -6,7 +6,6 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -51,6 +50,12 @@ func (v *Video) manages(p Person) bool { return !p.Guest && (v.Owner == p.Name |
 
 // seenBy says whether someone may watch it at all.
 func (v *Video) seenBy(p Person) bool {
+	if v.Hidden && !p.Open {
+		return false
+	}
+	if p.Kid && !v.Kids && v.Owner != p.Name {
+		return false
+	}
 	if p.Guest {
 		return p.Public && !v.Private && len(v.Only) == 0 && v.Deleted == nil && v.Result != nil
 	}
@@ -76,7 +81,7 @@ func (v Video) viewFor(p Person) *Video {
 // called.
 func (v Video) outside() *Video {
 	out := &Video{ID: v.ID, Title: v.Title, Description: v.Description, Added: v.Added, Status: Ready, Picture: v.Picture,
-		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Preview: v.Preview, Chapters: v.Chapters}
+		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Preview: v.Preview, Chapters: v.Chapters, Intro: v.Intro}
 	if v.Streams != nil && v.Streams.Status == Ready {
 		out.Streams = v.Streams
 	}
@@ -115,12 +120,11 @@ func readShare(w http.ResponseWriter, r *http.Request) (shareEdit, error) {
 		return in, errors.New("choose an end in the future")
 	}
 	if in.Password != nil && *in.Password != "" {
-		if len(*in.Password) < 4 || len(*in.Password) > 200 {
-			return in, errors.New("the password needs at least 4 characters")
+		hash, err := hashPassword(*in.Password)
+		if err != nil {
+			return in, err
 		}
-		salt := make([]byte, 16)
-		_, _ = rand.Read(salt)
-		in.hash = hex.EncodeToString(salt) + ":" + passwordHash(*in.Password, salt) // here, as it's slow on purpose
+		in.hash = hash
 	}
 	return in, nil
 }
@@ -159,6 +163,9 @@ func (s *Server) share(w http.ResponseWriter, r *http.Request, p Person) error {
 		if v.Deleted != nil {
 			return errors.New("take it out of the trash first")
 		}
+		if v.Hidden {
+			return errors.New("a hidden video can't be shared")
+		}
 		v.Share = in.apply(v.Share, p)
 		return nil
 	})
@@ -190,7 +197,7 @@ func (l *Library) Shared(token string) (shared, bool) {
 	defer l.mu.Unlock()
 	for _, v := range l.videos {
 		if v.Share != nil && v.Share.Token == token {
-			return shared{Share: *v.Share, Title: v.Title, Description: v.Description, Videos: []Video{l.view(v)}}, v.Share.works() && v.Deleted == nil
+			return shared{Share: *v.Share, Title: v.Title, Description: v.Description, Videos: []Video{l.view(v)}}, v.Share.works() && v.Deleted == nil && !v.Hidden
 		}
 	}
 	for _, a := range l.albums {
@@ -200,7 +207,7 @@ func (l *Library) Shared(token string) (shared, bool) {
 		out := shared{Share: *a.Share, Title: a.Title, Description: a.Description, Album: true}
 		for _, id := range a.Videos {
 			v := l.videos[id]
-			if v != nil && v.Deleted == nil && v.Result != nil && (v.Owner == a.Share.By || a.Share.Admin && !v.Private && len(v.Only) == 0) {
+			if v != nil && v.Deleted == nil && v.Result != nil && !v.Hidden && (v.Owner == a.Share.By || a.Share.Admin && !v.Private && len(v.Only) == 0) {
 				out.Videos = append(out.Videos, l.view(v))
 			}
 		}
@@ -247,35 +254,18 @@ type guesses struct {
 	until time.Time
 }
 
-// unlock checks a link's password: five wrong ones, and it takes none for a minute.
+// unlock checks a link's password.
 func (s *Server) unlock(w http.ResponseWriter, r *http.Request, x shared) error {
 	var in struct{ Password string }
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
 	l := s.lib
-	l.mu.Lock()
-	g := l.guesses[x.Token]
-	if time.Now().After(g.until) {
-		if g.n >= 5 {
-			g.n = 0
+	if x.Hash != "" {
+		if err := l.try(x.Token, x.Hash, in.Password); err != nil {
+			return err
 		}
-	} else if g.n >= 5 {
-		l.mu.Unlock()
-		return problem{http.StatusTooManyRequests, "too many wrong passwords: try again in a minute"}
 	}
-	g.n++ // counted before it's checked, so many at once don't get around it
-	g.until = time.Now().Add(time.Minute)
-	l.guesses[x.Token] = g
-	l.mu.Unlock()
-	salt, want, _ := strings.Cut(x.Hash, ":")
-	b, _ := hex.DecodeString(salt)
-	if x.Hash != "" && (len(in.Password) > 200 || subtle.ConstantTimeCompare([]byte(passwordHash(in.Password, b)), []byte(want)) != 1) {
-		return problem{http.StatusForbidden, "that isn't the password"}
-	}
-	l.mu.Lock()
-	delete(l.guesses, x.Token)
-	l.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: shareCookie(x.Token), Value: l.proof(x.Share), Path: "/s/" + x.Token, MaxAge: 30 * 24 * 3600, HttpOnly: true,
 		Secure: r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
@@ -373,6 +363,9 @@ func (s *Server) sharing(mux *http.ServeMux) {
 	})
 	media("subtitles.vtt", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.file(w, r, v.ID, "subtitles.vtt", "text/vtt; charset=utf-8")
+	})
+	media("words/{lang}", func(w http.ResponseWriter, r *http.Request, v Video) error {
+		return s.words(w, r, v, "private, no-cache")
 	})
 	media("hls/{version}/{file}", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.streamFile(w, r, v, "private, no-cache")

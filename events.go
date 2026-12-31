@@ -57,7 +57,20 @@ func (e *Events) SendEach(kind string, view func(Person) any, gone any) {
 	}
 }
 
-func (e *Events) Serve(w http.ResponseWriter, r *http.Request, p Person) {
+// Cut ends some viewers' connections: their pages connect again, and load what they may see now.
+func (e *Events) Cut(which func(Person) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for c, p := range e.subs {
+		if which(p) {
+			delete(e.subs, c)
+			close(c)
+		}
+	}
+}
+
+// Serve tells one page. still says, once it's listening, whether p is still so: it may have been locked just before.
+func (e *Events) Serve(w http.ResponseWriter, r *http.Request, p Person, still func() bool) {
 	c := make(chan []byte, 256)
 	e.mu.Lock()
 	e.subs[c] = p
@@ -67,6 +80,9 @@ func (e *Events) Serve(w http.ResponseWriter, r *http.Request, p Person) {
 		delete(e.subs, c)
 		e.mu.Unlock()
 	}()
+	if !still() {
+		return
+	}
 	pour(w, r, c, "retry: 2000\nevent: hello\ndata: {}\n\n")
 }
 

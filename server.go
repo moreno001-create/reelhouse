@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"maps"
 	"mime"
 	"net/http"
 	"os"
@@ -30,6 +29,10 @@ type Person struct {
 	// Guest is anyone without an account. Public says the site is open to them.
 	Guest  bool `json:"guest"`
 	Public bool `json:"public"`
+	Kid    bool `json:"kid"`  // only sees what's marked for kids
+	Open   bool `json:"open"` // has the hidden section open
+
+	pass string // the one that opened it
 }
 
 type Server struct {
@@ -47,6 +50,14 @@ func (s *Server) person(r *http.Request) Person {
 	}
 	p := Person{Name: name, Shown: shown, Guest: name == "", Public: r.Header.Get("Remote-Access") == "public"}
 	p.Admin = !p.Guest && slices.Contains(strings.Split(groups, ","), "admins")
+	p.Kid = !p.Guest && !p.Admin && s.lib.isKid(name)
+	if c, err := r.Cookie(hiddenCookie); err == nil && !p.Guest && !p.Kid {
+		// A page that's only open, and connects again by itself, doesn't count as using it.
+		used := r.URL.Path != "/api/all" && r.URL.Path != "/api/events"
+		if s.lib.passWorks(c.Value, name, used) {
+			p.Open, p.pass = true, c.Value
+		}
+	}
 	return p
 }
 
@@ -125,7 +136,10 @@ func (s *Server) Handler() http.Handler {
 	on := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h, false)) }
 	open := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h, true)) }
 	open("GET /api/all", s.all)
-	open("GET /api/events", func(w http.ResponseWriter, r *http.Request, p Person) error { s.lib.events.Serve(w, r, p); return nil })
+	open("GET /api/events", func(w http.ResponseWriter, r *http.Request, p Person) error {
+		s.lib.events.Serve(w, r, p, func() bool { q := s.person(r); return q.Open == p.Open && q.Kid == p.Kid })
+		return nil
+	})
 	open("GET /media/{id}/hls/{version}/{file}", s.stream)
 	open("GET /media/{id}/video.mp4", s.video)
 	open("GET /media/{id}/picture.jpg", s.pictureFile)
@@ -151,6 +165,16 @@ func (s *Server) Handler() http.Handler {
 	on("POST /api/albums/{id}/share", s.shareAlbum)
 	on("DELETE /api/albums/{id}/share", s.unshareAlbum)
 	on("PUT /api/videos/{id}/chapters", s.chapters)
+	on("PUT /api/videos/{id}/intro", s.setIntro)
+	on("POST /api/videos/{id}/subtitles/{lang}", s.translate)
+	on("DELETE /api/videos/{id}/subtitles/{lang}", s.translate)
+	open("GET /media/{id}/words/{lang}", func(w http.ResponseWriter, r *http.Request, p Person) error {
+		v, err := s.watchable(r, p)
+		if err != nil {
+			return err
+		}
+		return s.words(w, r, v, v.cached("private, max-age=86400"))
+	})
 	on("POST /api/highlights", s.join)
 	on("GET /api/space", s.space)
 	on("POST /api/known", s.known)
@@ -160,6 +184,10 @@ func (s *Server) Handler() http.Handler {
 	on("GET /api/rooms/{id}/events", s.roomEvents)
 	on("POST /api/rooms/{id}/state", s.roomSet)
 	on("POST /api/rooms/{id}/say", s.roomSay)
+	on("POST /api/hidden/open", s.openHidden)
+	on("POST /api/hidden/lock", s.lockHidden)
+	on("PUT /api/hidden", s.setHidden)
+	on("PUT /api/kids", s.setKids)
 	on("POST /api/news/seen", s.newsSeen)
 	on("PUT /api/news/quiet", s.newsQuiet)
 	on("POST /api/news/device", s.addDevice)
@@ -251,9 +279,9 @@ func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
 	}
 	s.lib.mu.Lock()
 	m := s.lib.member(p)
-	places, people, news, quiet, rooms := maps.Clone(m.Places), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
+	places, people, news, quiet, rooms := s.lib.placesFor(m, p), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
 	s.lib.mu.Unlock()
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "uploads": s.lib.UploadsOf(p.Name),
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "hidden": s.lib.hiddenFor(p), "kids": s.lib.kidsFor(p), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
@@ -270,13 +298,19 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) e
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
-	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private,
+	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden,
 		Owner: p.Name, OwnerName: p.Shown, Album: in.Album, admin: p.Admin}
 	s.lib.mu.Lock()
 	u.Only = s.lib.known(in.Only)
 	s.lib.mu.Unlock()
 	if len(in.Only) > 0 && len(u.Only) == 0 {
 		return errNobody
+	}
+	if u.Hidden {
+		if !p.Open {
+			return errLocked
+		}
+		u.Album = ""
 	}
 	if err := s.lib.StartUpload(u); err != nil {
 		return err
@@ -385,11 +419,43 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, p Person) error {
 		Title, Description *string
 		Private            *bool
 		Only               *[]string
+		Kids, Hidden       *bool
+		Show               *Episode
+		Guess              bool // go by its name again
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
+	if in.Kids != nil && !p.Admin {
+		return problem{http.StatusForbidden, "only admins can choose what's for kids"}
+	}
+	if in.Hidden != nil {
+		if may, set := s.lib.mayHide(p); !may || !set {
+			return errLocked
+		}
+	}
 	return s.change(w, p, v.ID, func(v *Video) error {
+		if in.Hidden != nil && *in.Hidden != v.Hidden {
+			if *in.Hidden {
+				s.lib.hide(v)
+			} else {
+				v.Hidden = false
+			}
+		}
+		if in.Kids != nil && !v.Hidden {
+			v.Kids = *in.Kids
+		}
+		if in.Guess || in.Show != nil || in.Title != nil && *in.Title != v.Title {
+			v.Heard = "" // among other episodes now, perhaps
+		}
+		if in.Guess {
+			v.Show = nil
+		} else if in.Show != nil {
+			if err := in.Show.check(); err != nil {
+				return err
+			}
+			v.Show = in.Show
+		}
 		if in.Title != nil {
 			t := strings.TrimSpace(clip(*in.Title, 200))
 			if t == "" {
@@ -590,7 +656,7 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request, p Person) error {
 	if r.URL.Query().Has("download") {
 		attach(w, v.Title+".mp4")
 	}
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", v.cached("private, no-cache"))
 	return s.file(w, r, v.ID, "video.mp4", "video/mp4")
 }
 
@@ -604,7 +670,7 @@ func (s *Server) source(w http.ResponseWriter, r *http.Request, p Person) error 
 		return errNotFound
 	}
 	attach(w, v.File)
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", v.cached("private, no-cache"))
 	return s.file(w, r, v.ID, "source", "application/octet-stream")
 }
 
@@ -613,7 +679,7 @@ func (s *Server) pictureFile(w http.ResponseWriter, r *http.Request, p Person) e
 	if err != nil {
 		return errNotFound
 	}
-	w.Header().Set("Cache-Control", "private, max-age=31536000") // its address changes when it does
+	w.Header().Set("Cache-Control", v.cached("private, max-age=31536000")) // its address changes when it does
 	return s.file(w, r, v.ID, "picture.jpg", "image/jpeg")
 }
 
@@ -624,7 +690,7 @@ func (s *Server) watchFile(name, kind string) handler {
 		if err != nil {
 			return err
 		}
-		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Cache-Control", v.cached("private, max-age=86400"))
 		return s.file(w, r, v.ID, name, kind)
 	}
 }

@@ -133,6 +133,9 @@ func (s *Server) startRoom(w http.ResponseWriter, r *http.Request, p Person) err
 	if v.Result == nil || v.Deleted != nil {
 		return errors.New("the video has to be ready first")
 	}
+	if v.Hidden {
+		return errors.New("a hidden video can't be watched together")
+	}
 	var in struct{ At float64 }
 	if err := read(w, r, &in); err != nil {
 		return err

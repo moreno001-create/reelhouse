@@ -100,6 +100,9 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
+	if in.Hidden && !p.Open {
+		return errLocked
+	}
 	l, added := s.lib, 0
 	var trouble error
 	for _, f := range l.waiting() { // only what's really there, whatever was asked for
@@ -108,7 +111,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 		}
 		name := path.Base(f.Path)
 		v := &Video{ID: newID(), Title: clip(titleFrom(name), 200), Owner: p.Name, OwnerName: p.Shown, File: name, Added: time.Now(), Status: Checking,
-			MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private, HasSource: true}
+			MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden, HasSource: true}
 		if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 			return err
 		}
@@ -123,7 +126,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 		l.mu.Lock()
 		v.Only = l.known(in.Only)
 		l.add(v)
-		if folder := path.Dir(f.Path); in.Albums && folder != "." {
+		if folder := path.Dir(f.Path); in.Albums && !in.Hidden && folder != "." {
 			title := clip(path.Base(folder), 200)
 			var album *Album
 			for _, a := range l.albums {

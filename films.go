@@ -100,7 +100,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, p Person) error {
 	l := s.lib
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	total, short, wide := 0.0, 0, false
+	total, short, wide, hidden := 0.0, 0, false, false
 	for i := range in.Clips {
 		c := &in.Clips[i]
 		v := l.videos[c.Video]
@@ -114,6 +114,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, p Person) error {
 		if c.To = min(c.To, v.Result.Duration); c.From < 0 || c.To-c.From < 0.5 {
 			return errors.New("every clip needs at least half a second")
 		}
+		hidden = hidden || v.Hidden // what it's made from decides
 		total += c.To - c.From
 		short = max(short, min(v.Result.Width, v.Result.Height))
 		wide = wide || v.Result.Width >= v.Result.Height
@@ -135,7 +136,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, p Person) error {
 	if !wide {
 		width, height = height, width
 	}
-	v := &Video{ID: newID(), Title: title, Owner: p.Name, OwnerName: p.Shown, File: "highlights.mp4", Added: time.Now(), Private: in.Private, Only: only, Clips: in.Clips,
+	v := &Video{ID: newID(), Title: title, Owner: p.Name, OwnerName: p.Shown, File: "highlights.mp4", Added: time.Now(), Private: in.Private, Only: only, Hidden: hidden, Clips: in.Clips,
 		Plan: &Plan{Mode: "full", Video: "H.264", Audio: "AAC", Width: width, Height: height, Why: fmt.Sprintf("Joined from %d clips.", len(in.Clips))}}
 	if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 		return err

@@ -66,6 +66,26 @@ func (l *Library) member(p Person) *Member {
 	return m
 }
 
+// placesFor leaves out the videos they may not see now.
+func (l *Library) placesFor(m *Member, p Person) map[string]Place {
+	out := map[string]Place{}
+	for id, x := range m.Places {
+		if v := l.videos[id]; v != nil && v.seenBy(p) {
+			out[id] = x
+		}
+	}
+	return out
+}
+
+func (l *Library) kidsFor(p Person) []string {
+	l.setMu.Lock()
+	defer l.setMu.Unlock()
+	if !p.Admin {
+		return nil
+	}
+	return append([]string{}, l.settings.Kids...)
+}
+
 // known keeps the names of people who have opened Reelhouse, each once.
 func (l *Library) known(names []string) []string {
 	var out []string

@@ -42,6 +42,8 @@ func main() {
 		log.Print("No whisper-cli: videos get no subtitles by themselves")
 	}
 	lib.autoSubs = os.Getenv("REELHOUSE_SUBTITLES") != "off"
+	lib.ai = newTranslator(os.Getenv("REELHOUSE_AI_URL"), os.Getenv("REELHOUSE_AI_MODEL"))
+	lib.helper = newHelper(os.Getenv("REELHOUSE_HELPER_URL"), os.Getenv("REELHOUSE_HELPER_KEY"))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan struct{})

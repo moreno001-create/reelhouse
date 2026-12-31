@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +47,7 @@ type Subs struct {
 	Version string  `json:"version,omitempty"`
 	Own     bool    `json:"own,omitempty"`     // someone's own file, which is never replaced by itself
 	Percent float64 `json:"percent,omitempty"` // while they're made
+	Others  []Other `json:"others,omitempty"`  // the same in other languages
 }
 
 type cue struct {
@@ -67,10 +69,10 @@ type extraJob struct {
 	stop context.CancelFunc
 }
 
-// nextExtra finds something to make (called with the lock held). Conversions and qualities go first.
-func (l *Library) nextExtra() (*Video, bool) {
+// nextExtra finds something to make, and what: "" for the timeline pictures (called with the lock held). Conversions and qualities go first.
+func (l *Library) nextExtra() (*Video, string) {
 	if len(l.queue) > 0 || len(l.streamQueue) > 0 || len(l.stopping) > 0 || l.streaming != nil {
-		return nil, false
+		return nil, ""
 	}
 	var list []*Video
 	for _, v := range l.videos {
@@ -81,20 +83,30 @@ func (l *Library) nextExtra() (*Video, bool) {
 	slices.SortFunc(list, func(a, b *Video) int { return b.Added.Compare(a.Added) })
 	for _, v := range list {
 		if v.Preview == nil || v.Preview.Of != v.Made {
-			return v, false
+			return v, ""
+		}
+	}
+	for _, v := range list {
+		if l.needsSound(v) {
+			return v, "intro"
+		}
+	}
+	for _, v := range list {
+		if v.waitingOther(Queued) != "" && !(v.waitingOther(Queued) == "en" && time.Now().Before(l.modelWait)) {
+			return v, "other"
 		}
 	}
 	if l.whisper == "" || time.Now().Before(l.modelWait) {
-		return nil, false
+		return nil, ""
 	}
 	for _, asked := range []bool{true, false} { // the ones someone asked for first
 		for _, v := range list {
 			if v.Subs != nil && v.Subs.Status == Queued && (v.Subs.Want != "") == asked || !asked && v.Subs == nil && l.autoSubs {
-				return v, true
+				return v, "subs"
 			}
 		}
 	}
-	return nil, false
+	return nil, ""
 }
 
 // RunExtras makes them, one at a time.
@@ -108,11 +120,14 @@ func (l *Library) RunExtras(ctx context.Context) {
 		if v.Subs != nil && v.Subs.Status == Making {
 			v.Subs = &Subs{Status: Queued, Want: v.Subs.Want}
 		}
+		if lang := v.waitingOther(Making); lang != "" {
+			v.setOther(lang, &Other{Lang: lang, Status: Queued})
+		}
 	}
 	l.mu.Unlock()
 	for ctx.Err() == nil {
 		l.mu.Lock()
-		v, subs := l.nextExtra()
+		v, what := l.nextExtra()
 		if v == nil {
 			l.mu.Unlock()
 			select {
@@ -126,7 +141,14 @@ func (l *Library) RunExtras(ctx context.Context) {
 		x := &extraJob{id: v.ID, stop: stop}
 		l.extra = x
 		c := *v
-		if subs {
+		lang := ""
+		if what == "other" {
+			lang = v.waitingOther(Queued)
+			v.setOther(lang, &Other{Lang: lang, Status: Making})
+			c = *v
+			l.changed(v)
+		}
+		if what == "subs" {
 			want := ""
 			if v.Subs != nil {
 				want = v.Subs.Want
@@ -136,9 +158,14 @@ func (l *Library) RunExtras(ctx context.Context) {
 			l.changed(v)
 		}
 		l.mu.Unlock()
-		if subs {
+		switch what {
+		case "subs":
 			l.makeSubs(job, x, c)
-		} else {
+		case "intro":
+			l.findIntro(job, x, c)
+		case "other":
+			l.makeOther(job, x, c, lang)
+		default:
 			l.makePreview(job, x, c)
 		}
 		stop()
@@ -174,6 +201,11 @@ func (l *Library) stopExtra(id string) {
 		if v := l.videos[id]; v != nil && v.Subs != nil && v.Subs.Status == Making {
 			v.Subs = &Subs{Status: Queued, Want: v.Subs.Want}
 		}
+		if v := l.videos[id]; v != nil {
+			if lang := v.waitingOther(Making); lang != "" {
+				v.setOther(lang, &Other{Lang: lang, Status: Queued})
+			}
+		}
 	}
 }
 
@@ -194,7 +226,7 @@ func (l *Library) makePreview(ctx context.Context, x *extraJob, v Video) {
 		}
 	}
 	if err != nil && ctx.Err() == nil {
-		log.Printf("%s (%s): no timeline pictures: %s", v.Title, v.ID, lastLine(string(out), err))
+		log.Printf("%s (%s): no timeline pictures: %s", v.name(), v.ID, lastLine(string(out), err))
 		p.Count = 0
 	}
 	if ctx.Err() == nil {
@@ -212,62 +244,20 @@ var percentRe = regexp.MustCompile(`progress = +(\d+)%`)
 
 func (l *Library) makeSubs(ctx context.Context, x *extraJob, v Video) {
 	s := &Subs{Status: Ready, Version: newID(), Want: v.Subs.Want}
-	wav, base := l.path(v.ID, "speech.wav"), l.path(v.ID, "speech")
-	defer func() { _ = os.Remove(wav); _ = os.Remove(base + ".json") }()
 	var cues []cue
-	err := func() error {
-		if v.Result.Audio == "" {
-			return nil
-		}
-		model, err := l.model(ctx, speechModel)
-		if err != nil {
-			return err
-		}
-		if free := freeSpace(l.dir); free < l.minFree+int64(v.Result.Duration*32000) {
-			return errors.New("there isn't enough room on the drive to make subtitles")
-		}
-		args := append([]string{"-hide_banner", "-nostdin", "-y", "-v", "error"}, inputArgs(l.path(v.ID, "video.mp4"))...)
-		if out, err := exec.CommandContext(ctx, "ffmpeg", append(args, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "file:"+wav)...).CombinedOutput(); err != nil {
-			return fmt.Errorf("the sound can't be read: %s", lastLine(string(out), err))
-		}
-		lang := "auto"
-		if s.Want != "" {
-			lang = s.Want
-		}
-		cmd := exec.CommandContext(ctx, l.whisper, "-m", model, "-f", wav, "-l", lang, "-t", strconv.Itoa(l.threads), "-oj", "-of", base, "-pp", "-sns")
-		cmd.Stdout = io.Discard
-		pipe, err := cmd.StderrPipe()
-		if err != nil {
-			return err
-		}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		said := &tail{max: 2000}
-		sc := bufio.NewScanner(io.TeeReader(pipe, said))
-		for sc.Scan() {
-			if m := percentRe.FindStringSubmatch(sc.Text()); m != nil {
-				l.mu.Lock()
-				if v := l.videos[x.id]; l.extra == x && v != nil && v.Subs != nil {
-					c := *v.Subs
-					c.Percent = number(m[1])
-					v.Subs = &c
-					l.tell(v)
-				}
-				l.mu.Unlock()
+	var err error
+	if v.Result.Audio != "" {
+		s.Lang, cues, err = l.listen(ctx, v, s.Want, false, func(percent float64) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if v := l.videos[x.id]; l.extra == x && v != nil && v.Subs != nil {
+				c := *v.Subs
+				c.Percent = percent
+				v.Subs = &c
+				l.tell(v)
 			}
-		}
-		_, _ = io.Copy(io.Discard, pipe)
-		if err := cmd.Wait(); err != nil {
-			return fmt.Errorf("the speech model stopped: %s", lastLine(said.String(), err))
-		}
-		b, err := os.ReadFile(base + ".json")
-		if err != nil {
-			return err
-		}
-		s.Lang, cues, err = readSpeech(b)
-		return err
-	}()
+		})
+	}
 	if ctx.Err() != nil {
 		return // stopped, or the program is ending: it's queued again
 	}
@@ -281,7 +271,7 @@ func (l *Library) makeSubs(ctx context.Context, x *extraJob, v Video) {
 		case errors.Is(err, errModel):
 			s = &Subs{Status: Queued, Want: s.Want, Error: sentence(err)}
 		case err != nil:
-			log.Printf("%s (%s): no subtitles: %v", v.Title, v.ID, err)
+			log.Printf("%s (%s): no subtitles: %v", v.name(), v.ID, err)
 			s = &Subs{Status: Failed, Error: sentence(err)}
 		case len(cues) == 0:
 			s = &Subs{Status: None, Lang: s.Lang}
@@ -292,6 +282,52 @@ func (l *Library) makeSubs(ctx context.Context, x *extraJob, v Video) {
 		}
 		v.Subs = s
 	})
+}
+
+// listen writes down what's said in a video, or with english its translation. lang is what's spoken, if that's known.
+func (l *Library) listen(ctx context.Context, v Video, lang string, english bool, tell func(percent float64)) (string, []cue, error) {
+	wav, base := l.path(v.ID, "speech.wav"), l.path(v.ID, "speech")
+	defer func() { _ = os.Remove(wav); _ = os.Remove(base + ".json") }()
+	model, err := l.model(ctx, speechModel)
+	if err != nil {
+		return "", nil, err
+	}
+	if free := freeSpace(l.dir); free < l.minFree+int64(v.Result.Duration*32000) {
+		return "", nil, errors.New("there isn't enough room on the drive to make subtitles")
+	}
+	args := append([]string{"-hide_banner", "-nostdin", "-y", "-v", "error"}, inputArgs(l.path(v.ID, "video.mp4"))...)
+	if out, err := exec.CommandContext(ctx, "ffmpeg", append(args, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "file:"+wav)...).CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("the sound can't be read: %s", lastLine(string(out), err))
+	}
+	args = []string{"-m", model, "-f", wav, "-l", cmp.Or(lang, "auto"), "-t", strconv.Itoa(l.threads), "-oj", "-of", base, "-pp", "-sns"}
+	if english {
+		args = append(args, "-tr")
+	}
+	cmd := exec.CommandContext(ctx, l.whisper, args...)
+	cmd.Stdout = io.Discard
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", nil, err
+	}
+	said := &tail{max: 2000}
+	sc := bufio.NewScanner(io.TeeReader(pipe, said))
+	for sc.Scan() {
+		if m := percentRe.FindStringSubmatch(sc.Text()); m != nil {
+			tell(number(m[1]))
+		}
+	}
+	_, _ = io.Copy(io.Discard, pipe)
+	if err := cmd.Wait(); err != nil {
+		return "", nil, fmt.Errorf("the speech model stopped: %s", lastLine(said.String(), err))
+	}
+	b, err := os.ReadFile(base + ".json")
+	if err != nil {
+		return "", nil, err
+	}
+	return readSpeech(b)
 }
 
 // readSpeech reads what the speech model heard. It makes things up in silence and music: the same line over and over, or
@@ -421,17 +457,21 @@ func cueTime(s float64) string {
 }
 
 func (l *Library) writeCues(id string, cues []cue) error {
+	return l.writeCuesTo(l.path(id, "subtitles.vtt"), cues)
+}
+
+func (l *Library) writeCuesTo(path string, cues []cue) error {
 	var b strings.Builder
 	b.WriteString("WEBVTT\n")
 	safe := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 	for _, c := range cues {
 		fmt.Fprintf(&b, "\n%s --> %s\n%s\n", cueTime(c.From), cueTime(c.To), safe.Replace(c.Text))
 	}
-	part := l.path(id, "subtitles.new")
+	part := path + ".new"
 	if err := os.WriteFile(part, []byte(b.String()), 0o640); err != nil {
 		return err
 	}
-	return os.Rename(part, l.path(id, "subtitles.vtt"))
+	return os.Rename(part, path)
 }
 
 // moveCues fits someone's own subtitles to a video whose start was moved.

@@ -44,6 +44,8 @@ type Video struct {
 	MaxShort    int        `json:"maxShort"`          // 1080 for "at most 1080p", 0 to keep its size
 	Private     bool       `json:"private"`           // only for people with an account, also when the site is open to anyone
 	Only        []string   `json:"only,omitempty"`    // only for these people (and its owner and admins), empty for everyone
+	Kids        bool       `json:"kids,omitempty"`    // an admin said it's for kids too
+	Hidden      bool       `json:"hidden,omitempty"`  // in the hidden section: see hidden.go
 	Share       *Share     `json:"share,omitempty"`   // the link that opens it without an account
 	Trim        *Trim      `json:"trim,omitempty"`    // the part to keep
 	Trimmed     *Trim      `json:"trimmed,omitempty"` // the part that Result is
@@ -51,6 +53,10 @@ type Video struct {
 	Preview     *Preview   `json:"preview,omitempty"`
 	Subs        *Subs      `json:"subs,omitempty"`
 	Chapters    []Chapter  `json:"chapters,omitempty"`
+	Show        *Episode   `json:"show,omitempty"`    // where it is in a series, if someone said so
+	Episode     *Episode   `json:"episode,omitempty"` // the same, or as its name says: only in what's sent
+	Intro       *Intro     `json:"intro,omitempty"`
+	Heard       string     `json:"heard,omitempty"`    // the result its opening was looked for in
 	Clips       []Clip     `json:"clips,omitempty"`    // highlights: the parts of other videos it's made from
 	Print       string     `json:"print,omitempty"`    // tells whether a file is the one this was made from
 	Comments    []Comment  `json:"comments,omitempty"` // never changed in place: copies share them
@@ -104,6 +110,8 @@ type Library struct {
 	secret  []byte
 	guesses map[string]guesses // at the passwords of links
 
+	ai        *translator
+	helper    *helper
 	whisper   string // the speech model's program, "" without one
 	autoSubs  bool   // make subtitles for every video
 	modelWait time.Time
@@ -120,6 +128,10 @@ type Library struct {
 	fresh      []string // new videos nobody was told about yet
 	freshTimer *time.Timer
 
+	setMu    sync.Mutex // never held while waiting for mu
+	settings Settings
+	passes   map[string]*hiddenPass
+
 	events *Events
 	checks chan struct{} // how many files are looked at at once
 }
@@ -134,7 +146,7 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
 		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2),
 		albums: map[string]*Album{}, people: map[string]*Member{}, guesses: map[string]guesses{}, extraWake: make(chan struct{}, 1), spoken: map[string]spoken{},
-		rooms: map[string]*room{}, tv: map[string]tvPass{}}
+		rooms: map[string]*room{}, tv: map[string]tvPass{}, passes: map[string]*hiddenPass{}}
 	for _, d := range []string{"videos", "uploads", "import"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
 			return nil, err
@@ -157,7 +169,7 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 		l.videos[v.ID] = &v
 	}
 	// Unreadable, they mustn't be written over: better to stop and say so.
-	for name, open := range map[string]func() error{"albums.json": l.openAlbums, "people.json": l.openPeople, "secret": l.openSecret, "push.key": l.openPushKey} {
+	for name, open := range map[string]func() error{"albums.json": l.openAlbums, "people.json": l.openPeople, "secret": l.openSecret, "push.key": l.openPushKey, "settings.json": l.openSettings} {
 		if err := open(); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -170,7 +182,7 @@ func (l *Library) path(id, file string) string { return filepath.Join(l.dir, "vi
 
 func (l *Library) save(v *Video) {
 	c := *v
-	c.Progress, c.Place = nil, 0
+	c.Progress, c.Place, c.Episode = nil, 0, nil
 	if c.Streams != nil && c.Streams.Progress != nil {
 		st := *c.Streams
 		st.Progress = nil
@@ -197,6 +209,7 @@ func writeJSONFile(path string, v any) error {
 func (l *Library) view(v *Video) Video {
 	c := *v
 	c.Place = slices.Index(l.queue, v.ID) + 1
+	c.Episode = v.episode()
 	return c
 }
 
@@ -217,6 +230,17 @@ func (l *Library) tell(v *Video) {
 		}
 		return nil
 	}, map[string]string{"id": c.ID})
+}
+
+// tellProgress tells who may see a video how far its conversion is (called with the lock held).
+func (l *Library) tellProgress(kind string, v *Video, x Progress) {
+	c := *v
+	l.events.SendEach(kind, func(p Person) any {
+		if p.Guest || !c.seenBy(p) {
+			return nil
+		}
+		return map[string]any{"id": c.ID, "progress": x}
+	}, nil)
 }
 
 func (l *Library) List() []Video {
@@ -425,7 +449,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 			defer l.mu.Unlock()
 			if v := l.videos[id]; v != nil && v.Status == Converting {
 				v.Progress = &p
-				l.events.Send("progress", map[string]any{"id": id, "progress": p})
+				l.tellProgress("progress", v, p)
 			}
 		}
 		var want float64
@@ -440,7 +464,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 				return errors.New("there isn't enough room on the drive to convert it")
 			}
 			plan, want = planFor(in, maxShort, trim), trim.length(in.Duration)
-			err = convert(job, in, plan, trim, src, part, l.threads, tell)
+			err = l.convertBest(job, in, plan, trim, id, tell)
 		}
 		if err != nil {
 			return err
@@ -479,7 +503,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 		v.Status, v.Error = Failed, "Converting was stopped."
 	case err != nil:
 		v.Status, v.Error = Failed, sentence(err)
-		log.Printf("%s (%s) wasn't converted: %v", v.Title, id, err)
+		log.Printf("%s (%s) wasn't converted: %v", v.name(), id, err)
 		l.notify(v, "ready", "", "“"+v.Title+"” couldn't be converted", "#/v/"+id, []string{v.Owner})
 	default:
 		v.Status, v.Error, v.Result, v.Plan, v.Source, v.Took = Ready, "", result, plan, in, time.Since(began).Seconds()
@@ -519,13 +543,14 @@ func (l *Library) remade(v *Video, trim *Trim) {
 	v.Made, v.Trimmed = newID(), trim
 	if !same {
 		v.Chapters = moveChapters(v.Chapters, moved, v.Result.Duration)
+		v.Intro = nil
 	}
 	if s := v.Subs; s != nil && before+s.Version != "" && !same && s.Status == Ready {
 		if s.Own {
 			b, err := os.ReadFile(l.path(v.ID, "subtitles.vtt"))
 			if err == nil && l.writeCues(v.ID, moveCues(readCues(string(b)), moved, v.Result.Duration)) == nil {
 				c := *s
-				c.Version = newID()
+				c.Version, c.Others = newID(), nil
 				v.Subs = &c
 			}
 		} else {
@@ -613,7 +638,7 @@ func (l *Library) sweep(ctx context.Context) {
 func (l *Library) sweepOnce(now time.Time) {
 	for _, v := range l.List() {
 		if v.Deleted != nil && now.Sub(*v.Deleted) > trashDays*24*time.Hour {
-			log.Printf("Emptying the trash: %s (%s)", v.Title, v.ID)
+			log.Printf("Emptying the trash: %s (%s)", v.name(), v.ID)
 			_ = l.Erase(v.ID)
 		}
 	}

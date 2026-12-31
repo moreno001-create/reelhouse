@@ -44,11 +44,11 @@ func (l *Library) albumFor(a *Album, p Person) *Album {
 	c := *a
 	c.Videos = []string{}
 	for _, id := range a.Videos {
-		if v := l.videos[id]; v != nil && v.Deleted == nil && v.seenBy(p) {
+		if v := l.videos[id]; v != nil && v.Deleted == nil && !v.Hidden && v.seenBy(p) {
 			c.Videos = append(c.Videos, id)
 		}
 	}
-	if len(c.Videos) == 0 && !a.manages(p) && (p.Guest || !a.Open) {
+	if len(c.Videos) == 0 && !a.manages(p) && (p.Guest || p.Kid || !a.Open) {
 		return nil
 	}
 	if p.Guest {
@@ -184,7 +184,7 @@ func (s *Server) makeAlbum(w http.ResponseWriter, r *http.Request, p Person) err
 
 // seen keeps the videos someone may watch (called with the lock held).
 func (l *Library) seen(ids []string, p Person) []string {
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { v := l.videos[id]; return v == nil || !v.seenBy(p) })
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { v := l.videos[id]; return v == nil || v.Hidden || !v.seenBy(p) })
 }
 
 func (s *Server) editAlbum(w http.ResponseWriter, r *http.Request, p Person) error {

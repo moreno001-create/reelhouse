@@ -46,7 +46,7 @@ func dirSize(dir string) (n int64) {
 func (s *Server) space(w http.ResponseWriter, _ *http.Request, p Person) error {
 	l, out := s.lib, []spaceOf{}
 	for _, v := range l.List() {
-		if !v.manages(p) {
+		if !v.manages(p) || !v.seenBy(p) {
 			continue
 		}
 		x := spaceOf{ID: v.ID}
@@ -164,7 +164,7 @@ func (l *Library) small(ctx context.Context, v Video, n int) (string, error) {
 	out, err := exec.CommandContext(ctx, "ffmpeg", append(args, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "file:"+part)...).CombinedOutput()
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("%s (%s): no smaller file: %s", v.Title, v.ID, lastLine(string(out), err))
+			log.Printf("%s (%s): no smaller file: %s", v.name(), v.ID, lastLine(string(out), err))
 		}
 		return "", errors.New("that file couldn't be made")
 	}
@@ -193,7 +193,7 @@ func (s *Server) smallFile(w http.ResponseWriter, r *http.Request, p Person) err
 	}
 	q := v.Streams.Qualities[n]
 	attach(w, fmt.Sprintf("%s (%dp).mp4", v.Title, min(q.Width, q.Height)))
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", v.cached("private, no-cache"))
 	return s.file(w, r, v.ID, filepath.Base(path), "video/mp4")
 }
 
@@ -250,6 +250,7 @@ func (s *Server) tvFile(name, kind string) http.HandlerFunc {
 		x, ok := s.lib.tv[r.PathValue("token")]
 		s.lib.mu.Unlock()
 		v, there := s.lib.Get(x.video)
+		x.person.Open = x.person.Open && s.lib.passWorks(x.person.pass, x.person.Name, true) // locked here is locked there
 		if !ok || time.Now().After(x.until) || !there || v.Deleted != nil || !v.seenBy(x.person) {
 			http.NotFound(w, r)
 			return

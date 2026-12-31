@@ -14,6 +14,13 @@ every device, and edit or delete it.
 - Continue watching (on every device), albums, playing the next video by itself, comments and hearts.
 - Subtitles are written on the server with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), or come from an .srt or .vtt file; searching finds
   what was said. The model (190 MB) is downloaded once, into the data folder. `REELHOUSE_SUBTITLES=off` leaves them out.
+- Subtitles in other languages: English is made by the speech model, the others by a local AI (`REELHOUSE_AI_URL`, anything that speaks OpenAI's
+  API such as LM Studio or Ollama; `REELHOUSE_AI_MODEL` if it shouldn't be the first one listed). Nothing is sent elsewhere.
+- Series: names like "The Show S01E04" are recognized, and episodes are grouped by season and played in order. The opening that a season's episodes
+  share is found by its sound, and can be skipped.
+- Kids: people an admin marks as a child see only the videos an admin allows, and their own.
+- A hidden section with a password of its own: until it's opened, its videos are in no list, search, album, news, storage page or link, for anyone,
+  admins included. It locks after 30 minutes without use. Its files aren't encrypted on the drive.
 - Trimming, with the whole video kept until it's deleted; pictures along the timeline; keyboard shortcuts (press ?); stats for nerds (right-click the video, or press I): codecs, quality, dropped frames, connection and buffer.
 - A video can be for chosen people only. Several videos can be chosen at once, for an album, who can watch, or the trash.
 - What's said can be read next to the video and searched in; chapters mark moments on the timeline.
@@ -28,7 +35,10 @@ every device, and edit or delete it.
 - When the app is public in Homeport, anyone can watch, except videos marked for people with an account. Everything else
   needs signing in.
 
-Go, plain JavaScript, ffmpeg and whisper.cpp; no database (each video's folder has a `video.json`; `albums.json` and `people.json` are next to them). `web/hls/hls.js` is
+On a Mac, Homeport can convert on the video chip, which containers can't reach (`REELHOUSE_HELPER_URL` and `REELHOUSE_HELPER_KEY`, set by the catalog).
+Without it, or when it can't do a video, the processor does it.
+
+Go, plain JavaScript, ffmpeg and whisper.cpp; no database (each video's folder has a `video.json`; `albums.json`, `people.json` and `settings.json` are next to them). `web/hls/hls.js` is
 [hls.js](https://github.com/video-dev/hls.js) 1.7.5 (light build, Apache 2.0), for browsers other than Apple's.
 
     REELHOUSE_DEV_USER=me:admins go run .   # try it on http://localhost:8080 (needs ffmpeg)

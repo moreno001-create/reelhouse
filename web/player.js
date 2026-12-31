@@ -66,7 +66,9 @@ export class Player {
     this.over = h('div', { class: 'over', hidden: true })
     this.stats = new Stats(this)
     this.menu = h('div', { class: 'menu', hidden: true }, h('button', { type: 'button', onclick: () => { this.menu.hidden = true; this.stats.toggle() } }, 'Stats for nerds'))
-    this.frame = h('div', { class: 'frame' }, this.video, this.over, this.stats.panel, this.menu)
+    this.skipper = h('button', { type: 'button', class: 'skip', hidden: true, onclick: () => { this.video.currentTime = this.v.intro.to; this.skipper.hidden = true } }, 'Skip intro')
+    this.video.addEventListener('timeupdate', () => this.offerSkip())
+    this.frame = h('div', { class: 'frame' }, this.video, this.skipper, this.over, this.stats.panel, this.menu)
     this.nerds = h('button', { type: 'button', class: 'nerds', onclick: () => this.stats.toggle() }, 'Stats for nerds')
     this.tv = h('button', { type: 'button', onclick: () => this.toTV(), hidden: !(this.video.webkitShowPlaybackTargetPicker || this.video.remote?.prompt) }, 'Play on a TV')
     this.opts = {}
@@ -114,7 +116,7 @@ export class Player {
     this.hls?.destroy(); this.hls = null
     this.quality.replaceChildren(); this.quality.hidden = true
     this.v = null; this.used = false; this.away = false
-    this.video.querySelector('track')?.remove()
+    for (const t of this.tracks) t.remove()
     if (this.video.getAttribute('src')) { this.video.removeAttribute('src'); this.video.load() }
   }
 
@@ -149,6 +151,8 @@ export class Player {
     over(h('p', { class: 'title' }, 'Ready for a TV'), h('div', { class: 'row' }, cancel, choose))
   }
   async pickTV() { if (this.video.webkitShowPlaybackTargetPicker) this.video.webkitShowPlaybackTargetPicker(); else await this.video.remote.prompt() }
+
+  offerSkip() { const i = this.v?.intro, t = this.video.currentTime; this.skipper.hidden = !(i?.to > 0 && t >= i.from && t < i.to - 1.5) }
 
   chapterAt(t) { return this.v?.chapters?.findLast(c => c.at <= t + 0.05) }
 
@@ -207,27 +211,36 @@ export class Player {
 
   // ---- subtitles
 
+  get tracks() { return [...this.video.querySelectorAll('track')] }
+  // track is the language that's chosen: the one from last time, else the one that's spoken.
+  get track() { const all = this.tracks; return all.find(t => t.srclang === store.get('subtitles-in')) || all[0] }
+
   subtitles() {
-    const { v, video } = this, ready = v.subs?.status === 'ready'
-    video.querySelector('track')?.remove()
-    if (ready) {
-      const name = v.subs.lang ? languageName(v.subs.lang) : 'Subtitles'
-      const t = h('track', { kind: 'subtitles', src: `${this.at}/subtitles.vtt?v=${v.subs.version}`, label: name, srclang: v.subs.lang || 'und' })
-      if (ownControls) t.addEventListener('load', () => this.lift())
-      video.append(t)
-      t.track.mode = store.get('subtitles') === '1' ? 'showing' : 'disabled'
+    const { v, video } = this
+    for (const t of this.tracks) t.remove()
+    if (v.subs?.status === 'ready') {
+      const add = (src, lang, version) => {
+        const t = h('track', { kind: 'subtitles', src: `${this.at}/${src}?v=${version}`, label: lang ? languageName(lang) : 'Subtitles', srclang: lang || 'und' })
+        if (ownControls) t.addEventListener('load', () => this.lift())
+        video.append(t)
+        t.track.mode = 'disabled'
+      }
+      add('subtitles.vtt', v.subs.lang, v.subs.version)
+      for (const o of v.subs.others || []) if (o.status === 'ready') add('words/' + o.lang, o.lang, o.version)
+      if (store.get('subtitles') === '1') this.track.track.mode = 'showing'
     }
+    this.languages?.()
     this.paint?.()
   }
 
   // lift keeps the words above the controls, which take the same room in a small player as in a large one.
   lift() {
     const line = -Math.max(2, Math.ceil(80 / (this.video.clientHeight * 0.064 || 27)))
-    for (const c of this.video.querySelector('track')?.track.cues || []) c.line = line
+    for (const t of this.tracks) for (const c of t.track.cues || []) c.line = line
   }
 
   toggleSubtitles() {
-    const t = this.video.querySelector('track')
+    const t = this.track
     if (!t) return
     const on = t.track.mode !== 'showing'
     t.track.mode = on ? 'showing' : 'disabled'
@@ -273,12 +286,23 @@ export class Player {
     const float = () => { if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); else if (video.readyState) video.requestPictureInPicture?.().catch(() => {}) }
     const pop = button('Floating window, over other programs (P)', float, icons.float()), ticks = h('div', { class: 'ticks', 'aria-hidden': 'true' })
     pop.hidden = !document.pictureInPictureEnabled
+    const tongue = h('select', { title: 'Language of the subtitles', 'aria-label': 'Language of the subtitles', onchange: () => {
+      store.set('subtitles-in', tongue.value); store.set('subtitles', '1')
+      for (const t of this.tracks) t.track.mode = t === this.track ? 'showing' : 'disabled'
+      paint()
+    } })
+    this.languages = () => {
+      const all = this.tracks
+      tongue.hidden = all.length < 2
+      tongue.replaceChildren(...all.map(t => h('option', { value: t.srclang, selected: t === this.track }, t.label)))
+    }
+    tongue.hidden = true
     this.marks = () => { // where the chapters begin
       const d = this.v?.result?.duration
       ticks.replaceChildren(...(d ? this.v.chapters || [] : []).filter(c => c.at > 0).map(c => { const i = h('i'); i.style.left = c.at * 100 / d + '%'; return i }))
     }
     cc.classList.add('cc')
-    const bar = h('div', { class: 'controls' }, h('div', { class: 'line' }, shot, seek, ticks), h('div', { class: 'knobs' }, play, skip, sound, volume, time, h('span', { class: 'gap' }), cc, speed, pop, big))
+    const bar = h('div', { class: 'controls' }, h('div', { class: 'line' }, shot, seek, ticks), h('div', { class: 'knobs' }, play, skip, sound, volume, time, h('span', { class: 'gap' }), cc, tongue, speed, pop, big))
     frame.append(bar)
     frame.classList.add('own')
 
@@ -299,7 +323,7 @@ export class Player {
       if (sound.dataset.now !== String(silent)) { sound.dataset.now = silent; sound.replaceChildren(silent ? icons.muted() : icons.loud()); sound.setAttribute('aria-pressed', silent) }
       volume.value = silent ? 0 : video.volume
       sound.hidden = volume.hidden = !!this.v && !this.v.result?.audio
-      const track = video.querySelector('track')
+      const { track } = this
       cc.hidden = !track
       cc.setAttribute('aria-pressed', track?.track.mode === 'showing')
       skip.hidden = !this.opts.next?.()
