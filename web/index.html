@@ -6,6 +6,10 @@
 <meta name="color-scheme" content="light dark">
 <title>Reelhouse</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/open/icon-apple.png">
+<link rel="manifest" href="/app.webmanifest" crossorigin="use-credentials">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#162532" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
@@ -13,7 +17,9 @@
 <header class="top">
   <a class="brand" href="#/"><img src="/icon.svg" alt="" width="32" height="32"><span>Reelhouse</span></a>
   <input id="search" type="search" placeholder="Search videos" aria-label="Search videos" autocomplete="off">
-  <nav><a href="#/trash" id="trashlink">Trash</a></nav>
+  <button id="bell" class="plain" aria-label="News" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V10.500a6 6 0 0 1 12 0V17l1.500 1.500h-15zM10 20.500h4"/></svg><b hidden></b></button>
+  <button id="more" class="plain" popovertarget="menu" hidden>Menu</button>
+  <nav id="menu" popover><a href="#/">All videos</a><a href="#/highlights">Highlights</a><a href="#/storage">Storage</a><a href="#/trash">Trash</a></nav>
   <button id="upload" class="main">Upload</button>
   <button id="signin" class="main" hidden>Sign in</button>
   <input id="files" type="file" accept="video/*,.mkv,.avi,.mts,.m2ts,.ts,.wmv,.flv,.mxf,.vob,.3gp" multiple hidden>
@@ -22,6 +28,7 @@
 <section id="work" class="work" aria-label="Uploads and conversions" hidden></section>
 <main id="view"><p class="quiet">Loading…</p></main>
 <div id="drop" class="drop" hidden><p>Drop videos to upload them</p></div>
+<aside id="mini" class="mini" aria-label="Playing" hidden></aside>
 <dialog id="dialog"></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 <noscript>Reelhouse needs JavaScript.</noscript>

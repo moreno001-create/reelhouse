@@ -25,6 +25,8 @@ type Upload struct {
 	MaxShort   int       `json:"maxShort"`
 	KeepSource bool      `json:"keepSource"`
 	Private    bool      `json:"private"`
+	Only       []string  `json:"only,omitempty"`
+	Album      string    `json:"album,omitempty"` // put it in this one when it's in
 	Owner      string    `json:"owner"`
 	OwnerName  string    `json:"ownerName"`
 	Started    time.Time `json:"started"`
@@ -32,6 +34,8 @@ type Upload struct {
 
 	busy sync.Mutex // one piece at a time
 	gone bool
+
+	admin bool // its owner was one when it began
 }
 
 const uploadDays = 7
@@ -105,7 +109,7 @@ func (l *Library) UploadsOf(owner string) []*Upload {
 	out := []*Upload{}
 	for _, u := range l.uploads {
 		if u.Owner == owner {
-			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private,
+			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Album: u.Album,
 				Owner: u.Owner, OwnerName: u.OwnerName, Started: u.Started, Got: u.Got}
 			out = append(out, c)
 		}
@@ -154,8 +158,13 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 	}
 	u.gone = true
 	delete(l.uploads, u.ID)
-	l.add(&Video{ID: u.ID, Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
-		MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, HasSource: true})
+	l.add(&Video{ID: u.ID, Print: fingerprint(l.path(u.ID, "source")), Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
+		MaxShort: u.MaxShort, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, HasSource: true})
+	if a := l.albums[u.Album]; a != nil && (a.Open || a.Owner == u.Owner || u.admin) {
+		l.addTo(a, u.ID)
+		l.saveAlbums()
+		l.tellAlbum(a)
+	}
 	_ = os.Remove(l.uploadPath(u.ID, ".json"))
 	return u.Got, true, nil
 }

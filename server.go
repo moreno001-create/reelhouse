@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
@@ -101,6 +102,24 @@ func read(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
+// readBig is for lists of files and subtitles.
+func readBig(w http.ResponseWriter, r *http.Request, v any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(v); err != nil {
+		return errors.New("that request can't be read, or it's too large")
+	}
+	return nil
+}
+
+// change changes a video and answers with it, as p may see it.
+func (s *Server) change(w http.ResponseWriter, p Person, id string, f func(v *Video) error) error {
+	v, err := s.lib.Change(id, f)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, v.viewFor(p))
+	return nil
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	on := func(pattern string, h handler) { mux.HandleFunc(pattern, s.handle(h, false)) }
@@ -110,7 +129,45 @@ func (s *Server) Handler() http.Handler {
 	open("GET /media/{id}/hls/{version}/{file}", s.stream)
 	open("GET /media/{id}/video.mp4", s.video)
 	open("GET /media/{id}/picture.jpg", s.pictureFile)
+	open("GET /media/{id}/preview.jpg", s.watchFile("preview.jpg", "image/jpeg"))
+	open("GET /media/{id}/subtitles.vtt", s.watchFile("subtitles.vtt", "text/vtt; charset=utf-8"))
+	open("GET /api/search", s.search)
 	s.sharing(mux)
+	on("PUT /api/videos/{id}/place", s.place)
+	on("DELETE /api/videos/{id}/place", s.place)
+	on("POST /api/videos/{id}/comments", s.comment)
+	on("DELETE /api/videos/{id}/comments/{comment}", s.uncomment)
+	on("POST /api/videos/{id}/heart", s.heart)
+	on("DELETE /api/videos/{id}/heart", s.heart)
+	on("POST /api/videos/{id}/trim", s.trim)
+	on("POST /api/videos/{id}/subtitles", s.makeSubtitles)
+	on("PUT /api/videos/{id}/subtitles", s.ownSubtitles)
+	on("DELETE /api/videos/{id}/subtitles", s.changeOne(s.removeSubtitles))
+	on("POST /api/albums", s.makeAlbum)
+	on("PATCH /api/albums/{id}", s.editAlbum)
+	on("DELETE /api/albums/{id}", s.removeAlbum)
+	on("POST /api/albums/{id}/videos", s.addToAlbum)
+	on("DELETE /api/albums/{id}/videos/{video}", s.takeFromAlbum)
+	on("POST /api/albums/{id}/share", s.shareAlbum)
+	on("DELETE /api/albums/{id}/share", s.unshareAlbum)
+	on("PUT /api/videos/{id}/chapters", s.chapters)
+	on("POST /api/highlights", s.join)
+	on("GET /api/space", s.space)
+	on("POST /api/known", s.known)
+	open("GET /media/{id}/small/{file}", s.smallFile)
+	on("POST /api/videos/{id}/tv", s.forTV)
+	on("POST /api/videos/{id}/together", s.startRoom)
+	on("GET /api/rooms/{id}/events", s.roomEvents)
+	on("POST /api/rooms/{id}/state", s.roomSet)
+	on("POST /api/rooms/{id}/say", s.roomSay)
+	on("POST /api/news/seen", s.newsSeen)
+	on("PUT /api/news/quiet", s.newsQuiet)
+	on("POST /api/news/device", s.addDevice)
+	on("DELETE /api/news/device", s.dropDevice)
+	// A phone's share menu posts here. The page's own worker takes it before it's sent; without one yet, the page opens.
+	mux.HandleFunc("POST /share-target", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/#/shared", http.StatusSeeOther) })
+	on("GET /api/import", s.importList)
+	on("POST /api/import", s.importFiles)
 	on("POST /api/videos/{id}/share", s.share)
 	on("DELETE /api/videos/{id}/share", s.changeOne(s.unshare))
 	on("POST /api/uploads", s.startUpload)
@@ -168,7 +225,11 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request, p string) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", pageTags[p])
-	w.Header().Set("Content-Type", mime.TypeByExtension(filepath.Ext(p)))
+	kind := mime.TypeByExtension(filepath.Ext(p))
+	if strings.HasSuffix(p, ".webmanifest") {
+		kind = "application/manifest+json"
+	}
+	w.Header().Set("Content-Type", kind)
 	if r.Header.Get("If-None-Match") == pageTags[p] {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -183,16 +244,23 @@ func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
 			videos = append(videos, x)
 		}
 	}
+	albums := s.lib.albumsFor(p)
 	if p.Guest {
-		reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "trashDays": trashDays})
+		reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "trashDays": trashDays})
 		return nil
 	}
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "uploads": s.lib.UploadsOf(p.Name),
+	s.lib.mu.Lock()
+	m := s.lib.member(p)
+	places, people, news, quiet, rooms := maps.Clone(m.Places), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
+	s.lib.mu.Unlock()
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "uploads": s.lib.UploadsOf(p.Name),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
 
 var sizesAllowed = []int{0, 1440, 1080, 720, 480}
+
+var errNobody = errors.New("choose who can watch it")
 
 func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) error {
 	var in Upload
@@ -203,7 +271,13 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) e
 		return errors.New("choose one of the listed sizes")
 	}
 	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, KeepSource: in.KeepSource, Private: in.Private,
-		Owner: p.Name, OwnerName: p.Shown}
+		Owner: p.Name, OwnerName: p.Shown, Album: in.Album, admin: p.Admin}
+	s.lib.mu.Lock()
+	u.Only = s.lib.known(in.Only)
+	s.lib.mu.Unlock()
+	if len(in.Only) > 0 && len(u.Only) == 0 {
+		return errNobody
+	}
 	if err := s.lib.StartUpload(u); err != nil {
 		return err
 	}
@@ -279,7 +353,7 @@ func (s *Server) cancelUpload(w http.ResponseWriter, r *http.Request, p Person) 
 // mine finds a video that p may change: their own, or any for an admin.
 func (s *Server) mine(r *http.Request, p Person) (Video, error) {
 	v, ok := s.lib.Get(r.PathValue("id"))
-	if !ok {
+	if !ok || !v.seenBy(p) {
 		return v, errNotFound
 	}
 	if v.Owner != p.Name && !p.Admin {
@@ -297,7 +371,7 @@ func (s *Server) changeOne(f func(id string) (Video, error)) handler {
 		if v, err = f(v.ID); err != nil {
 			return err
 		}
-		reply(w, http.StatusOK, v)
+		reply(w, http.StatusOK, v.viewFor(p))
 		return nil
 	}
 }
@@ -310,11 +384,12 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, p Person) error {
 	var in struct {
 		Title, Description *string
 		Private            *bool
+		Only               *[]string
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	v, err = s.lib.Change(v.ID, func(v *Video) error {
+	return s.change(w, p, v.ID, func(v *Video) error {
 		if in.Title != nil {
 			t := strings.TrimSpace(clip(*in.Title, 200))
 			if t == "" {
@@ -325,16 +400,18 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, p Person) error {
 		if in.Private != nil {
 			v.Private = *in.Private
 		}
+		if in.Only != nil {
+			only := s.lib.known(*in.Only)
+			if len(*in.Only) > 0 && len(only) == 0 {
+				return errNobody
+			}
+			v.Only = only
+		}
 		if in.Description != nil {
 			v.Description = strings.TrimSpace(clip(*in.Description, 5000))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	reply(w, http.StatusOK, v)
-	return nil
 }
 
 func (s *Server) erase(w http.ResponseWriter, r *http.Request, p Person) error {
@@ -359,7 +436,7 @@ func (s *Server) stop(id string) (Video, error) {
 			s.lib.queue = slices.DeleteFunc(s.lib.queue, func(x string) bool { return x == id })
 			v.Status, v.Error = Failed, "Converting was stopped."
 			if v.Result != nil {
-				v.Status, v.Error = Ready, ""
+				v.Status, v.Error, v.Trim = Ready, "", v.Trimmed
 			}
 		case Converting:
 			if stop := s.lib.stopping[id]; stop != nil {
@@ -387,10 +464,13 @@ func (s *Server) convertAgain(w http.ResponseWriter, r *http.Request, p Person) 
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
-	v, err = s.lib.Change(v.ID, func(v *Video) error {
+	return s.change(w, p, v.ID, func(v *Video) error {
 		switch {
 		case v.Deleted != nil:
 			return errors.New("take it out of the trash first")
+		case !v.HasSource && len(v.Clips) > 0 && v.Status == Failed: // highlights are joined again
+			s.lib.enqueue(v)
+			return nil
 		case !v.HasSource:
 			return errors.New("the uploaded file wasn't kept, so there's nothing to convert again")
 		case v.Status != Ready && v.Status != Failed:
@@ -400,11 +480,51 @@ func (s *Server) convertAgain(w http.ResponseWriter, r *http.Request, p Person) 
 		go s.lib.check(v.ID) // works out again what to do with it, then queues it
 		return nil
 	})
+}
+
+// trim keeps only a part of a video, given in seconds of how it is now; from 0 to 0 brings back the whole. The whole is
+// kept as the uploaded file, so it can be undone until someone deletes that.
+func (s *Server) trim(w http.ResponseWriter, r *http.Request, p Person) error {
+	v, err := s.mine(r, p)
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, v)
-	return nil
+	var in Trim
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	return s.change(w, p, v.ID, func(v *Video) error {
+		if v.Status != Ready || v.Result == nil || v.Deleted != nil {
+			return errors.New("the video has to be ready first")
+		}
+		if in.From == 0 && in.To == 0 {
+			if v.Trimmed == nil {
+				return errors.New("it isn't trimmed")
+			}
+			v.Trim = nil
+		} else {
+			in.To = min(in.To, v.Result.Duration)
+			if in.From < 0 || in.To-in.From < 1 {
+				return errors.New("keep at least a second")
+			}
+			if in.From < 0.05 && in.To > v.Result.Duration-0.05 {
+				return errors.New("move the start or the end first")
+			}
+			if v.Trimmed != nil {
+				in.From, in.To = in.From+v.Trimmed.From, in.To+v.Trimmed.From
+			}
+			if !v.HasSource {
+				if err := os.Link(s.lib.path(v.ID, "video.mp4"), s.lib.path(v.ID, "source")); err != nil {
+					return errors.New("the drive can't keep the whole video next to the trimmed one")
+				}
+				v.File = strings.TrimSuffix(v.File, filepath.Ext(v.File)) + ".mp4"
+			}
+			v.HasSource, v.KeepSource, v.Trim = true, true, &Trim{in.From, in.To}
+		}
+		v.Status, v.Error = Checking, ""
+		go s.lib.check(v.ID)
+		return nil
+	})
 }
 
 func (s *Server) dropSource(id string) (Video, error) {
@@ -415,7 +535,7 @@ func (s *Server) dropSource(id string) (Video, error) {
 		if err := os.Remove(s.lib.path(id, "source")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		v.HasSource, v.KeepSource = false, false
+		v.HasSource, v.KeepSource, v.Trim, v.Trimmed = false, false, nil, nil
 		return nil
 	})
 }
@@ -435,12 +555,7 @@ func (s *Server) setPicture(w http.ResponseWriter, r *http.Request, p Person) er
 	if err := picture(r.Context(), &Info{}, s.lib.path(v.ID, "video.mp4"), s.lib.path(v.ID, "picture.jpg"), min(in.At, max(0, v.Result.Duration-0.1))); err != nil {
 		return err
 	}
-	v, err = s.lib.Change(v.ID, func(v *Video) error { v.Picture++; v.OwnPicture = true; return nil })
-	if err != nil {
-		return err
-	}
-	reply(w, http.StatusOK, v)
-	return nil
+	return s.change(w, p, v.ID, func(v *Video) error { v.Picture++; v.OwnPicture = true; return nil })
 }
 
 func (s *Server) file(w http.ResponseWriter, r *http.Request, id, name, kind string) error {
@@ -500,4 +615,16 @@ func (s *Server) pictureFile(w http.ResponseWriter, r *http.Request, p Person) e
 	}
 	w.Header().Set("Cache-Control", "private, max-age=31536000") // its address changes when it does
 	return s.file(w, r, v.ID, "picture.jpg", "image/jpeg")
+}
+
+// watchFile is one of a video's files that comes with it; its address changes when it does.
+func (s *Server) watchFile(name, kind string) handler {
+	return func(w http.ResponseWriter, r *http.Request, p Person) error {
+		v, err := s.watchable(r, p)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		return s.file(w, r, v.ID, name, kind)
+	}
 }

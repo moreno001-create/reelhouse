@@ -1,7 +1,8 @@
 # Reelhouse as a container, for Homeport. The program is built first, as reelhouse-ARCH (deploy.sh,
 # or the image workflow). Everything it keeps is in /data.
-FROM alpine:3.22
-RUN apk add --no-cache ffmpeg tzdata
+# whisper.cpp writes the subtitles; its libggml-cpu picks the fastest code the processor has. (Alpine has them from 3.24.)
+FROM alpine:3.24
+RUN apk add --no-cache ffmpeg tzdata whisper.cpp libggml-cpu && whisper-cli --help >/dev/null
 ARG TARGETARCH
 COPY reelhouse-${TARGETARCH} /usr/local/bin/reelhouse
 ENV REELHOUSE_DATA=/data

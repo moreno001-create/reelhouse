@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,21 +41,45 @@ type Video struct {
 	Recorded    *time.Time `json:"recorded,omitempty"`
 	Status      string     `json:"status"`
 	Error       string     `json:"error,omitempty"`
-	MaxShort    int        `json:"maxShort"`        // 1080 for "at most 1080p", 0 to keep its size
-	Private     bool       `json:"private"`         // only for people with an account, also when the site is open to anyone
-	Share       *Share     `json:"share,omitempty"` // the link that opens it without one
-	KeepSource  bool       `json:"keepSource"`      // keep the uploaded file after converting
-	HasSource   bool       `json:"hasSource"`       // the uploaded file is still there
-	Picture     int        `json:"picture"`         // 0 without one; changes when the picture does
-	OwnPicture  bool       `json:"ownPicture"`      // someone chose the picture
-	Source      *Info      `json:"source"`          // the uploaded file
-	Result      *Info      `json:"result"`          // the one that plays
-	Plan        *Plan      `json:"plan"`            // what is (or was) done to it
-	Took        float64    `json:"took"`            // seconds of converting
-	Streams     *Streams   `json:"streams"`         // the same in several qualities
-	Deleted     *time.Time `json:"deleted"`         // in the trash since then
-	Progress    *Progress  `json:"progress"`        // while converting
-	Place       int        `json:"place"`           // in the queue, from 1
+	MaxShort    int        `json:"maxShort"`          // 1080 for "at most 1080p", 0 to keep its size
+	Private     bool       `json:"private"`           // only for people with an account, also when the site is open to anyone
+	Only        []string   `json:"only,omitempty"`    // only for these people (and its owner and admins), empty for everyone
+	Share       *Share     `json:"share,omitempty"`   // the link that opens it without an account
+	Trim        *Trim      `json:"trim,omitempty"`    // the part to keep
+	Trimmed     *Trim      `json:"trimmed,omitempty"` // the part that Result is
+	Made        string     `json:"made,omitempty"`    // changes when Result does
+	Preview     *Preview   `json:"preview,omitempty"`
+	Subs        *Subs      `json:"subs,omitempty"`
+	Chapters    []Chapter  `json:"chapters,omitempty"`
+	Clips       []Clip     `json:"clips,omitempty"`    // highlights: the parts of other videos it's made from
+	Print       string     `json:"print,omitempty"`    // tells whether a file is the one this was made from
+	Comments    []Comment  `json:"comments,omitempty"` // never changed in place: copies share them
+	Hearts      []string   `json:"hearts,omitempty"`   // who likes it
+	KeepSource  bool       `json:"keepSource"`         // keep the uploaded file after converting
+	HasSource   bool       `json:"hasSource"`          // the uploaded file is still there
+	Picture     int        `json:"picture"`            // 0 without one; changes when the picture does
+	OwnPicture  bool       `json:"ownPicture"`         // someone chose the picture
+	Source      *Info      `json:"source"`             // the uploaded file
+	Result      *Info      `json:"result"`             // the one that plays
+	Plan        *Plan      `json:"plan"`               // what is (or was) done to it
+	Took        float64    `json:"took"`               // seconds of converting
+	Streams     *Streams   `json:"streams"`            // the same in several qualities
+	Deleted     *time.Time `json:"deleted"`            // in the trash since then
+	Progress    *Progress  `json:"progress"`           // while converting
+	Place       int        `json:"place"`              // in the queue, from 1
+}
+
+// Trim is a part of the uploaded video, in seconds.
+type Trim struct {
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
+}
+
+func (t *Trim) length(whole float64) float64 {
+	if t == nil {
+		return whole
+	}
+	return max(0, min(t.To, whole)-t.From)
 }
 
 // Library is all the videos, in memory, each saved in its own folder.
@@ -72,6 +99,27 @@ type Library struct {
 	streamWake  chan struct{}
 	streaming   *streamJob // the one under way
 
+	albums  map[string]*Album
+	people  map[string]*Member
+	secret  []byte
+	guesses map[string]guesses // at the passwords of links
+
+	whisper   string // the speech model's program, "" without one
+	autoSubs  bool   // make subtitles for every video
+	modelWait time.Time
+	extra     *extraJob // the one under way
+	extraWake chan struct{}
+	spokenMu  sync.Mutex
+	spoken    map[string]spoken // the subtitles' words, for searching
+
+	rooms   map[string]*room
+	tv      map[string]tvPass
+	smallMu sync.Mutex // one smaller file is made at a time
+
+	pushKey    *ecdsa.PrivateKey
+	fresh      []string // new videos nobody was told about yet
+	freshTimer *time.Timer
+
 	events *Events
 	checks chan struct{} // how many files are looked at at once
 }
@@ -84,8 +132,10 @@ func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
 func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
-		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2)}
-	for _, d := range []string{"videos", "uploads"} {
+		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2),
+		albums: map[string]*Album{}, people: map[string]*Member{}, guesses: map[string]guesses{}, extraWake: make(chan struct{}, 1), spoken: map[string]spoken{},
+		rooms: map[string]*room{}, tv: map[string]tvPass{}}
+	for _, d := range []string{"videos", "uploads", "import"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
 			return nil, err
 		}
@@ -105,6 +155,12 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 			continue
 		}
 		l.videos[v.ID] = &v
+	}
+	// Unreadable, they mustn't be written over: better to stop and say so.
+	for name, open := range map[string]func() error{"albums.json": l.openAlbums, "people.json": l.openPeople, "secret": l.openSecret, "push.key": l.openPushKey} {
+		if err := open(); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
 	}
 	l.openUploads()
 	return l, nil
@@ -148,6 +204,8 @@ func (l *Library) view(v *Video) Video {
 func (l *Library) changed(v *Video) {
 	l.save(v)
 	l.tell(v)
+	l.tellAlbumsOf(v.ID) // who sees it may have changed
+	l.wakeExtras()
 }
 
 // tell tells the open pages about a video, each what its viewer may know (called with the lock held).
@@ -223,11 +281,11 @@ func (l *Library) check(id string) {
 		if err != nil {
 			v.Status, v.Error = Failed, sentence(err)
 			if v.Result != nil {
-				v.Status = Ready
+				v.Status, v.Trim = Ready, v.Trimmed
 			}
 			return nil
 		}
-		v.Source, v.Plan, v.Error = in, planFor(in, v.MaxShort), ""
+		v.Source, v.Plan, v.Error = in, planFor(in, v.MaxShort, v.Trim), ""
 		if !in.recorded.IsZero() && in.recorded.Year() > 1980 {
 			v.Recorded = &in.recorded
 		}
@@ -270,6 +328,7 @@ func (l *Library) enqueue(v *Video) {
 // unqueue takes a video out of the queue, or stops its conversion (called with the lock held).
 func (l *Library) unqueue(id string) {
 	l.pauseStreams(id)
+	l.stopExtra(id)
 	l.queue = slices.DeleteFunc(l.queue, func(x string) bool { return x == id })
 	if stop := l.stopping[id]; stop != nil {
 		stop()
@@ -333,13 +392,18 @@ func (l *Library) convert(ctx context.Context, id string) {
 	defer stop()
 	l.mu.Lock()
 	v := l.videos[id]
-	if v == nil || v.Deleted != nil || !v.HasSource {
+	if v == nil || v.Deleted != nil || !v.HasSource && len(v.Clips) == 0 {
 		l.mu.Unlock()
 		return
 	}
 	l.stopping[id] = stop
 	v.Status, v.Progress = Converting, &Progress{}
-	maxShort, name, ownPicture := v.MaxShort, v.File, v.OwnPicture
+	maxShort, name, ownPicture, trim := v.MaxShort, v.File, v.OwnPicture, v.Trim
+	var clips []Clip
+	if !v.HasSource {
+		clips = v.Clips
+	}
+	joined := *cmp.Or(v.Plan, &Plan{})
 	l.changed(v)
 	l.tellQueue()
 	l.mu.Unlock()
@@ -351,15 +415,8 @@ func (l *Library) convert(ctx context.Context, id string) {
 	pictured := false
 	err := func() error {
 		var err error
-		if in, err = probe(job, src, name); err != nil {
-			return err
-		}
-		if free := freeSpace(l.dir); free < l.minFree+in.Size/4 {
-			return errors.New("there isn't enough room on the drive to convert it")
-		}
-		plan = planFor(in, maxShort)
 		last := time.Time{}
-		if err := convert(job, in, plan, src, part, l.threads, func(p Progress) {
+		tell := func(p Progress) {
 			if time.Since(last) < 400*time.Millisecond && p.Percent < 100 {
 				return
 			}
@@ -370,14 +427,29 @@ func (l *Library) convert(ctx context.Context, id string) {
 				v.Progress = &p
 				l.events.Send("progress", map[string]any{"id": id, "progress": p})
 			}
-		}); err != nil {
+		}
+		var want float64
+		if clips != nil {
+			plan, want = &joined, clipsLength(clips)
+			err = l.joinClips(job, clips, plan, part, tell)
+		} else {
+			if in, err = probe(job, src, name); err != nil {
+				return err
+			}
+			if free := freeSpace(l.dir); free < l.minFree+in.Size/4 {
+				return errors.New("there isn't enough room on the drive to convert it")
+			}
+			plan, want = planFor(in, maxShort, trim), trim.length(in.Duration)
+			err = convert(job, in, plan, trim, src, part, l.threads, tell)
+		}
+		if err != nil {
 			return err
 		}
 		if result, err = probe(job, part, "video.mp4"); err != nil {
 			return errors.New("the converted video can't be read")
 		}
 		// A file cut short is converted without an error up to where it ends; a far shorter result is a failure.
-		if in.Duration > 10 && result.Duration < in.Duration*0.9 {
+		if want > 10 && result.Duration < want*0.9 {
 			return errors.New("the converted video came out too short: the uploaded file may be damaged")
 		}
 		if !ownPicture {
@@ -397,6 +469,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 		return // deleted for good meanwhile
 	}
 	v.Progress = nil
+	first := v.Result == nil
 	switch {
 	case ctx.Err() != nil: // the program is stopping: carry on after it starts
 		v.Status = Queued
@@ -407,8 +480,11 @@ func (l *Library) convert(ctx context.Context, id string) {
 	case err != nil:
 		v.Status, v.Error = Failed, sentence(err)
 		log.Printf("%s (%s) wasn't converted: %v", v.Title, id, err)
+		l.notify(v, "ready", "", "“"+v.Title+"” couldn't be converted", "#/v/"+id, []string{v.Owner})
 	default:
 		v.Status, v.Error, v.Result, v.Plan, v.Source, v.Took = Ready, "", result, plan, in, time.Since(began).Seconds()
+		l.stopExtra(id)
+		l.remade(v, trim)
 		if pictured {
 			v.Picture++
 		}
@@ -418,11 +494,44 @@ func (l *Library) convert(ctx context.Context, id string) {
 			v.HasSource = false
 		}
 		l.wantStreams(v)
+		if first {
+			l.notify(v, "ready", "", "“"+v.Title+"” is ready to watch", "#/v/"+id, []string{v.Owner})
+			l.arrived(v)
+		}
 	}
 	if v.Status == Failed && v.Result != nil {
-		v.Status = Ready // it was being converted again: the earlier result still plays
+		v.Status, v.Trim = Ready, v.Trimmed // it was being converted again: the earlier result still plays
 	}
 	l.changed(v)
+}
+
+// remade notes that a video has a new result: the subtitles have to fit it (called with the lock held).
+func (l *Library) remade(v *Video, trim *Trim) {
+	before := v.Made
+	moved := 0.0
+	if v.Trimmed != nil {
+		moved += v.Trimmed.From
+	}
+	if trim != nil {
+		moved -= trim.From
+	}
+	same := moved == 0 && v.Trimmed.length(1e9) == trim.length(1e9)
+	v.Made, v.Trimmed = newID(), trim
+	if !same {
+		v.Chapters = moveChapters(v.Chapters, moved, v.Result.Duration)
+	}
+	if s := v.Subs; s != nil && before+s.Version != "" && !same && s.Status == Ready {
+		if s.Own {
+			b, err := os.ReadFile(l.path(v.ID, "subtitles.vtt"))
+			if err == nil && l.writeCues(v.ID, moveCues(readCues(string(b)), moved, v.Result.Duration)) == nil {
+				c := *s
+				c.Version = newID()
+				v.Subs = &c
+			}
+		} else {
+			v.Subs = &Subs{Status: Queued}
+		}
+	}
 }
 
 // Trash moves a video to the trash, or takes it out again.
@@ -431,7 +540,7 @@ func (l *Library) Trash(id string, in bool) (Video, error) {
 		if !in {
 			v.Deleted = nil
 			if v.Status != Ready && v.Status != Failed {
-				if v.Source == nil {
+				if v.Source == nil && len(v.Clips) == 0 {
 					v.Status = Checking
 					go l.check(id)
 				} else {
@@ -464,6 +573,27 @@ func (l *Library) Erase(id string) error {
 		return err
 	}
 	delete(l.videos, id)
+	for _, a := range l.albums {
+		if slices.Contains(a.Videos, id) {
+			a.Videos = slices.DeleteFunc(slices.Clone(a.Videos), func(x string) bool { return x == id })
+			l.saveAlbums()
+			l.tellAlbum(a)
+		}
+	}
+	for _, m := range l.people {
+		if _, ok := m.Places[id]; ok {
+			delete(m.Places, id)
+			l.savePeople()
+		}
+	}
+	l.spokenMu.Lock()
+	delete(l.spoken, id)
+	l.spokenMu.Unlock()
+	for _, r := range l.rooms {
+		if r.Video == id {
+			l.endRoom(r)
+		}
+	}
 	l.events.Send("gone", map[string]string{"id": id})
 	return nil
 }
@@ -488,6 +618,7 @@ func (l *Library) sweepOnce(now time.Time) {
 		}
 	}
 	l.sweepUploads(now)
+	l.sweepSmall(now)
 }
 
 func freeSpace(dir string) int64 {

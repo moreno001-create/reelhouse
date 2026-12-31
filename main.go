@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"strconv"
@@ -37,6 +38,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if lib.whisper, err = exec.LookPath("whisper-cli"); err != nil {
+		log.Print("No whisper-cli: videos get no subtitles by themselves")
+	}
+	lib.autoSubs = os.Getenv("REELHOUSE_SUBTITLES") != "off"
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan struct{})
@@ -44,6 +49,7 @@ func main() {
 		var both sync.WaitGroup
 		both.Go(func() { lib.Run(ctx) })
 		both.Go(func() { lib.RunStreams(ctx) })
+		both.Go(func() { lib.RunExtras(ctx) })
 		both.Wait()
 		close(finished)
 	}()

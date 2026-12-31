@@ -215,7 +215,7 @@ func ratio(s string) (a, b float64, ok bool) {
 
 // planFor decides what to do with a video. maxShort is the most its shorter side may be (1080 for "1080p"), 0 to keep
 // its size.
-func planFor(in *Info, maxShort int) *Plan {
+func planFor(in *Info, maxShort int, trim *Trim) *Plan {
 	p := &Plan{Mode: "full", Video: "H.264", Width: in.Width, Height: in.Height}
 	if short := min(in.Width, in.Height); maxShort > 0 && short > maxShort {
 		p.Width = in.Width * maxShort / short
@@ -236,10 +236,13 @@ func planFor(in *Info, maxShort int) *Plan {
 	if smaller {
 		why = append(why, fmt.Sprintf("it's made smaller, to %dp", maxShort))
 	}
+	if trim != nil {
+		why = append(why, "it's trimmed")
+	}
 	audioOK := in.audioIndex < 0 || in.audioCodec == "aac" || in.audioCodec == "mp3"
 	if in.audioIndex >= 0 {
 		p.Audio = "AAC"
-		if audioOK {
+		if audioOK && trim == nil {
 			p.Audio = in.Audio
 		}
 	}
@@ -269,8 +272,12 @@ func findFilters() bool {
 	return true
 }
 
-func convertArgs(in *Info, p *Plan, src, dst string, threads int) []string {
-	args := append([]string{"-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"}, inputArgs(src)...)
+func convertArgs(in *Info, p *Plan, trim *Trim, src, dst string, threads int) []string {
+	args := []string{"-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"}
+	if trim != nil {
+		args = append(args, "-ss", strconv.FormatFloat(trim.From, 'f', 3, 64), "-t", strconv.FormatFloat(trim.length(in.Duration), 'f', 3, 64))
+	}
+	args = append(args, inputArgs(src)...)
 	args = append(args, "-map", "0:"+strconv.Itoa(in.videoIndex))
 	if in.audioIndex >= 0 {
 		args = append(args, "-map", "0:"+strconv.Itoa(in.audioIndex))
@@ -305,7 +312,7 @@ func convertArgs(in *Info, p *Plan, src, dst string, threads int) []string {
 		args = append(args, "-c:v", "copy")
 	}
 	if in.audioIndex >= 0 {
-		if p.Audio == "AAC" && in.audioCodec != "aac" {
+		if p.Audio == "AAC" && in.audioCodec != "aac" || trim != nil {
 			args = append(args, "-c:a", "aac", "-b:a", "192k", "-ac", strconv.Itoa(min(2, in.Channels)))
 		} else {
 			args = append(args, "-c:a", "copy")
@@ -315,8 +322,8 @@ func convertArgs(in *Info, p *Plan, src, dst string, threads int) []string {
 }
 
 // convert makes dst from src, telling how far it is.
-func convert(ctx context.Context, in *Info, p *Plan, src, dst string, threads int, tell func(Progress)) error {
-	return run(ctx, convertArgs(in, p, src, dst, threads), in.Duration, tell)
+func convert(ctx context.Context, in *Info, p *Plan, trim *Trim, src, dst string, threads int, tell func(Progress)) error {
+	return run(ctx, convertArgs(in, p, trim, src, dst, threads), trim.length(in.Duration), tell)
 }
 
 // run runs ffmpeg. Not with nice: on a Mac, low-priority work goes to the slow cores, and takes three times as long. The

@@ -1,31 +1,60 @@
 package main
 
 import (
+	"cmp"
+	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Who sees what. People with an account see every video. Guests (nobody Homeport knows) see only what Homeport lets
-// them reach: when Reelhouse is open to anyone, the videos that aren't for accounts only; and always the one video of a
-// share link, under /s/ and the link's secret.
+// Who sees what. People with an account see every video, except the ones for chosen people. Guests (nobody Homeport
+// knows) see only what Homeport lets them reach: when Reelhouse is open to anyone, the videos that aren't for accounts
+// or chosen people only; and always the video or album of a share link, under /s/ and the link's secret.
 
-// Share is a link that opens one video without an account.
+// Share is a link that opens one video, or an album, without an account.
 type Share struct {
-	Token string    `json:"token"`
-	Made  time.Time `json:"made"`
-	By    string    `json:"by"`
+	Token string     `json:"token"`
+	Made  time.Time  `json:"made"`
+	By    string     `json:"by"`
+	Admin bool       `json:"admin,omitempty"` // By was an admin
+	Ends  *time.Time `json:"ends,omitempty"`
+	Hash  string     `json:"hash,omitempty"` // of its password: kept here, never sent
+	Plays int        `json:"plays"`
+
+	Locked bool `json:"locked,omitempty"` // it has a password (only in what's sent)
 }
+
+// viewFor is the link as its makers see it; nobody else is told, as whoever has it can hand it on.
+func (sh *Share) viewFor(manages bool) *Share {
+	if sh == nil || !manages {
+		return nil
+	}
+	c := *sh
+	c.Hash, c.Locked = "", sh.Hash != ""
+	return &c
+}
+
+func (sh *Share) works() bool { return sh != nil && (sh.Ends == nil || time.Now().Before(*sh.Ends)) }
 
 func (v *Video) manages(p Person) bool { return !p.Guest && (v.Owner == p.Name || p.Admin) }
 
 // seenBy says whether someone may watch it at all.
 func (v *Video) seenBy(p Person) bool {
-	return !p.Guest || p.Public && !v.Private && v.Deleted == nil && v.Result != nil
+	if p.Guest {
+		return p.Public && !v.Private && len(v.Only) == 0 && v.Deleted == nil && v.Result != nil
+	}
+	return len(v.Only) == 0 || v.manages(p) || slices.Contains(v.Only, p.Name)
 }
 
 // viewFor is what someone gets to know about a video, nil for nothing.
@@ -36,8 +65,9 @@ func (v Video) viewFor(p Person) *Video {
 	if p.Guest {
 		return v.outside()
 	}
+	v.Share = v.Share.viewFor(v.manages(p))
 	if !v.manages(p) {
-		v.Share = nil // whoever has it can hand it on
+		v.Clips = nil // they may not see the videos these are from
 	}
 	return &v
 }
@@ -45,15 +75,15 @@ func (v Video) viewFor(p Person) *Video {
 // outside is what people without an account get to know: nothing about who, when it was filmed or what the file was
 // called.
 func (v Video) outside() *Video {
-	return &Video{ID: v.ID, Title: v.Title, Description: v.Description, Added: v.Added, Status: Ready, Picture: v.Picture,
-		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Streams: v.Streams.finished()}
-}
-
-func (s *Streams) finished() *Streams {
-	if s == nil || s.Status != Ready {
-		return nil
+	out := &Video{ID: v.ID, Title: v.Title, Description: v.Description, Added: v.Added, Status: Ready, Picture: v.Picture,
+		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Preview: v.Preview, Chapters: v.Chapters}
+	if v.Streams != nil && v.Streams.Status == Ready {
+		out.Streams = v.Streams
 	}
-	return s
+	if v.Subs != nil && v.Subs.Status == Ready {
+		out.Subs = v.Subs
+	}
+	return out
 }
 
 // watchable finds a video that p may watch.
@@ -65,63 +95,214 @@ func (s *Server) watchable(r *http.Request, p Person) (Video, error) {
 	return v, nil
 }
 
-var tokenRe = regexp.MustCompile(`^[a-z0-9]{26}$`)
+// ---- making links
+
+type shareEdit struct {
+	Ends     *time.Time // when it stops, nil for never
+	Password *string    // nil leaves it, "" takes it off
+	hash     string
+}
+
+func readShare(w http.ResponseWriter, r *http.Request) (shareEdit, error) {
+	var in shareEdit
+	if r.ContentLength == 0 {
+		return in, nil
+	}
+	if err := read(w, r, &in); err != nil {
+		return in, err
+	}
+	if in.Ends != nil && in.Ends.Before(time.Now()) {
+		return in, errors.New("choose an end in the future")
+	}
+	if in.Password != nil && *in.Password != "" {
+		if len(*in.Password) < 4 || len(*in.Password) > 200 {
+			return in, errors.New("the password needs at least 4 characters")
+		}
+		salt := make([]byte, 16)
+		_, _ = rand.Read(salt)
+		in.hash = hex.EncodeToString(salt) + ":" + passwordHash(*in.Password, salt) // here, as it's slow on purpose
+	}
+	return in, nil
+}
+
+func passwordHash(password string, salt []byte) string {
+	k, err := pbkdf2.Key(sha256.New, password, salt, 300_000, 32)
+	if err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(k)
+}
+
+// apply makes a link, or changes the one there is: it stays the same link until it's turned off.
+func (in shareEdit) apply(old *Share, p Person) *Share {
+	sh := &Share{Token: strings.ToLower(rand.Text()), Made: time.Now(), By: p.Name, Admin: p.Admin}
+	if old != nil {
+		*sh = *old
+	}
+	sh.Ends = in.Ends
+	if in.Password != nil {
+		sh.Hash = in.hash
+	}
+	return sh
+}
 
 func (s *Server) share(w http.ResponseWriter, r *http.Request, p Person) error {
 	v, err := s.mine(r, p)
 	if err != nil {
 		return err
 	}
-	v, err = s.lib.Change(v.ID, func(v *Video) error {
-		if v.Deleted != nil {
-			return errors.New("take it out of the trash first")
-		}
-		if v.Share == nil { // a second press gives the same link
-			v.Share = &Share{Token: strings.ToLower(rand.Text()), Made: time.Now(), By: p.Name}
-		}
-		return nil
-	})
+	in, err := readShare(w, r)
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, v)
-	return nil
+	return s.change(w, p, v.ID, func(v *Video) error {
+		if v.Deleted != nil {
+			return errors.New("take it out of the trash first")
+		}
+		v.Share = in.apply(v.Share, p)
+		return nil
+	})
 }
 
 func (s *Server) unshare(id string) (Video, error) {
 	return s.lib.Change(id, func(v *Video) error { v.Share = nil; return nil })
 }
 
-// Shared finds the video of a link.
-func (l *Library) Shared(token string) (Video, bool) {
+// ---- opening links
+
+var tokenRe = regexp.MustCompile(`^[a-z0-9]{26}$`)
+
+// shared is what a link opens.
+type shared struct {
+	Share
+	Title, Description string
+	Album              bool
+	Videos             []Video
+}
+
+// Shared finds what a link opens. An album's link opens the videos its maker may share: their own, and for an admin also
+// other people's, unless those are for accounts or chosen people only.
+func (l *Library) Shared(token string) (shared, bool) {
 	if !tokenRe.MatchString(token) {
-		return Video{}, false
+		return shared{}, false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, v := range l.videos {
-		if v.Share != nil && v.Share.Token == token && v.Deleted == nil {
-			return l.view(v), true
+		if v.Share != nil && v.Share.Token == token {
+			return shared{Share: *v.Share, Title: v.Title, Description: v.Description, Videos: []Video{l.view(v)}}, v.Share.works() && v.Deleted == nil
 		}
 	}
-	return Video{}, false
+	for _, a := range l.albums {
+		if a.Share == nil || a.Share.Token != token {
+			continue
+		}
+		out := shared{Share: *a.Share, Title: a.Title, Description: a.Description, Album: true}
+		for _, id := range a.Videos {
+			v := l.videos[id]
+			if v != nil && v.Deleted == nil && v.Result != nil && (v.Owner == a.Share.By || a.Share.Admin && !v.Private && len(v.Only) == 0) {
+				out.Videos = append(out.Videos, l.view(v))
+			}
+		}
+		return out, a.Share.works()
+	}
+	return shared{}, false
 }
 
-type sharedHandler func(w http.ResponseWriter, r *http.Request, v Video) error
+// openSecret is what the cookies of opened links are signed with.
+func (l *Library) openSecret() error {
+	path := filepath.Join(l.dir, "secret")
+	b, err := os.ReadFile(path)
+	if err == nil && len(b) == 32 {
+		l.secret = b
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	l.secret = make([]byte, 32)
+	_, _ = rand.Read(l.secret)
+	return os.WriteFile(path, l.secret, 0o600)
+}
 
-// shared handles what's under a share link. It needs no account: the link is the key.
-func (s *Server) shared(h sharedHandler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-		v, ok := s.lib.Shared(r.PathValue("token"))
-		err := errors.New("this link doesn't work any more")
-		if ok {
-			err = h(w, r, v)
+// proof is the cookie of someone who gave a link's password. It stops counting when the password changes.
+func (l *Library) proof(sh Share) string {
+	m := hmac.New(sha256.New, l.secret)
+	m.Write([]byte(sh.Token + " " + sh.Hash))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func shareCookie(token string) string { return "reel_" + token[:10] }
+
+func (s *Server) unlocked(r *http.Request, sh Share) bool {
+	if sh.Hash == "" {
+		return true
+	}
+	c, err := r.Cookie(shareCookie(sh.Token))
+	return err == nil && hmac.Equal([]byte(c.Value), []byte(s.lib.proof(sh)))
+}
+
+type guesses struct {
+	n     int
+	until time.Time
+}
+
+// unlock checks a link's password: five wrong ones, and it takes none for a minute.
+func (s *Server) unlock(w http.ResponseWriter, r *http.Request, x shared) error {
+	var in struct{ Password string }
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	l := s.lib
+	l.mu.Lock()
+	g := l.guesses[x.Token]
+	if time.Now().After(g.until) {
+		if g.n >= 5 {
+			g.n = 0
 		}
-		if err != nil {
-			reply(w, http.StatusNotFound, map[string]string{"error": sentence(err)})
+	} else if g.n >= 5 {
+		l.mu.Unlock()
+		return problem{http.StatusTooManyRequests, "too many wrong passwords: try again in a minute"}
+	}
+	g.n++ // counted before it's checked, so many at once don't get around it
+	g.until = time.Now().Add(time.Minute)
+	l.guesses[x.Token] = g
+	l.mu.Unlock()
+	salt, want, _ := strings.Cut(x.Hash, ":")
+	b, _ := hex.DecodeString(salt)
+	if x.Hash != "" && (len(in.Password) > 200 || subtle.ConstantTimeCompare([]byte(passwordHash(in.Password, b)), []byte(want)) != 1) {
+		return problem{http.StatusForbidden, "that isn't the password"}
+	}
+	l.mu.Lock()
+	delete(l.guesses, x.Token)
+	l.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: shareCookie(x.Token), Value: l.proof(x.Share), Path: "/s/" + x.Token, MaxAge: 30 * 24 * 3600, HttpOnly: true,
+		Secure: r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// played counts a play through a link.
+func (s *Server) played(w http.ResponseWriter, _ *http.Request, x shared) error {
+	l := s.lib
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	more := func(sh *Share) *Share { c := *sh; c.Plays++; return &c }
+	for _, v := range l.videos {
+		if v.Share != nil && v.Share.Token == x.Token {
+			v.Share = more(v.Share)
+			l.changed(v)
 		}
 	}
+	for _, a := range l.albums {
+		if a.Share != nil && a.Share.Token == x.Token {
+			a.Share = more(a.Share)
+			l.saveAlbums()
+			l.tellAlbum(a)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (s *Server) sharing(mux *http.ServeMux) {
@@ -132,21 +313,70 @@ func (s *Server) sharing(mux *http.ServeMux) {
 	})
 	// What the page needs, where people without an account can get it.
 	mux.HandleFunc("GET /open/{file...}", func(w http.ResponseWriter, r *http.Request) { s.asset(w, r, "web/"+r.PathValue("file")) })
-	mux.HandleFunc("GET /s/{token}/info", s.shared(func(w http.ResponseWriter, _ *http.Request, v Video) error {
-		reply(w, http.StatusOK, v.outside())
+
+	// What's under a link needs no account: the link is the key, with its password when it has one.
+	link := func(pattern string, needsPassword bool, f func(w http.ResponseWriter, r *http.Request, x shared) error) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			w.Header().Set("Cache-Control", "private, no-cache") // asked again each time, so it stops when the link does
+			x, ok := s.lib.Shared(r.PathValue("token"))
+			var err error
+			switch {
+			case !ok:
+				err = problem{http.StatusNotFound, "this link doesn't work any more"}
+			case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Reelhouse") != "1":
+				err = problem{http.StatusForbidden, "missing X-Reelhouse header"}
+			case needsPassword && !s.unlocked(r, x.Share):
+				err = problem{http.StatusUnauthorized, "this link needs its password"}
+			default:
+				err = f(w, r, x)
+			}
+			if err != nil {
+				var pr problem
+				code := http.StatusNotFound
+				if errors.As(err, &pr) {
+					code = pr.code
+				}
+				reply(w, code, map[string]string{"error": sentence(err)})
+			}
+		})
+	}
+	mux.HandleFunc("GET /s/tv/{token}/video.mp4", s.tvFile("video.mp4", "video/mp4"))
+	mux.HandleFunc("GET /s/tv/{token}/picture.jpg", s.tvFile("picture.jpg", "image/jpeg"))
+	link("POST /s/{token}/open", false, s.unlock)
+	link("POST /s/{token}/played", true, s.played)
+	link("GET /s/{token}/info", true, func(w http.ResponseWriter, _ *http.Request, x shared) error {
+		videos := []*Video{}
+		for _, v := range x.Videos {
+			videos = append(videos, v.outside())
+		}
+		reply(w, http.StatusOK, map[string]any{"title": x.Title, "description": x.Description, "album": x.Album, "videos": videos})
 		return nil
-	}))
-	mux.HandleFunc("GET /s/{token}/video.mp4", s.shared(func(w http.ResponseWriter, r *http.Request, v Video) error {
-		w.Header().Set("Cache-Control", "private, no-cache") // asked again each time, so it stops when the link does
+	})
+	media := func(path string, f func(w http.ResponseWriter, r *http.Request, v Video) error) {
+		link("GET /s/{token}/{id}/"+path, true, func(w http.ResponseWriter, r *http.Request, x shared) error {
+			i := slices.IndexFunc(x.Videos, func(v Video) bool { return v.ID == r.PathValue("id") })
+			if i < 0 || x.Videos[i].Result == nil {
+				return errNotFound
+			}
+			return f(w, r, x.Videos[i])
+		})
+	}
+	media("video.mp4", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.file(w, r, v.ID, "video.mp4", "video/mp4")
-	}))
-	mux.HandleFunc("GET /s/{token}/picture.jpg", s.shared(func(w http.ResponseWriter, r *http.Request, v Video) error {
-		w.Header().Set("Cache-Control", "private, no-cache")
+	})
+	media("picture.jpg", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.file(w, r, v.ID, "picture.jpg", "image/jpeg")
-	}))
-	mux.HandleFunc("GET /s/{token}/hls/{version}/{file}", s.shared(func(w http.ResponseWriter, r *http.Request, v Video) error {
+	})
+	media("preview.jpg", func(w http.ResponseWriter, r *http.Request, v Video) error {
+		return s.file(w, r, v.ID, "preview.jpg", "image/jpeg")
+	})
+	media("subtitles.vtt", func(w http.ResponseWriter, r *http.Request, v Video) error {
+		return s.file(w, r, v.ID, "subtitles.vtt", "text/vtt; charset=utf-8")
+	})
+	media("hls/{version}/{file}", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.streamFile(w, r, v, "private, no-cache")
-	}))
+	})
 }
 
 func (s *Server) streamFile(w http.ResponseWriter, r *http.Request, v Video, cache string) error {
@@ -158,6 +388,6 @@ func (s *Server) streamFile(w http.ResponseWriter, r *http.Request, v Video, cac
 	if strings.HasSuffix(name, ".m3u8") {
 		kind = "application/vnd.apple.mpegurl"
 	}
-	w.Header().Set("Cache-Control", cache)
+	w.Header().Set("Cache-Control", cmp.Or(cache, "no-store"))
 	return s.file(w, r, v.ID, filepath.Join("hls", name), kind)
 }

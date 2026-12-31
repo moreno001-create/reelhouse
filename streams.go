@@ -198,6 +198,10 @@ func (l *Library) dropStreams(v *Video) {
 	l.pauseStreams(v.ID)
 	if v.Streams != nil {
 		_ = os.RemoveAll(l.path(v.ID, "hls"))
+		old, _ := filepath.Glob(l.path(v.ID, "small-*.mp4"))
+		for _, f := range old {
+			_ = os.Remove(f)
+		}
 		v.Streams = nil
 	}
 }

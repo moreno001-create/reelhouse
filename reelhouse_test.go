@@ -35,6 +35,7 @@ func open(t *testing.T, dir string) (*site, func()) {
 		var both sync.WaitGroup
 		both.Go(func() { lib.Run(ctx) })
 		both.Go(func() { lib.RunStreams(ctx) })
+		both.Go(func() { lib.RunExtras(ctx) })
 		both.Wait()
 		close(done)
 	}()
@@ -457,7 +458,7 @@ func TestGuestsAndShareLinks(t *testing.T) {
 	if body := s.as("bob", false, "GET", "/api/all", "").Body.String(); strings.Contains(body, made.Share.Token) {
 		t.Error("the link is told to someone who can't make one")
 	}
-	all := []string{link + "/info", link + "/video.mp4", link + "/picture.jpg", link + "/hls/" + h.Streams.Version + "/master.m3u8", link + "/hls/" + h.Streams.Version + "/0.mp4"}
+	all := []string{link + "/info", link + "/" + hidden + "/video.mp4", link + "/" + hidden + "/picture.jpg", link + "/" + hidden + "/hls/" + h.Streams.Version + "/master.m3u8", link + "/" + hidden + "/hls/" + h.Streams.Version + "/0.mp4"}
 	for _, p := range all {
 		if w := s.as("", false, "GET", p, ""); w.Code != 200 || w.Header().Get("X-Robots-Tag") == "" {
 			t.Errorf("%s: %d", p, w.Code)
@@ -466,12 +467,12 @@ func TestGuestsAndShareLinks(t *testing.T) {
 	if info := s.as("", false, "GET", link+"/info", "").Body.String(); strings.Contains(info, "alice") || strings.Contains(info, made.Share.Token) || strings.Contains(info, "hidden.mp4") {
 		t.Errorf("a link tells %s", info)
 	}
-	for _, p := range []string{link, "/open/share.js", "/open/player.js", "/open/hls/hls.js", "/open/style.css"} {
+	for _, p := range []string{link, "/open/share.js", "/open/player.js", "/open/stats.js", "/open/hls/hls.js", "/open/style.css"} {
 		if w := s.as("", false, "GET", p, ""); w.Code != 200 {
 			t.Errorf("%s: %d", p, w.Code)
 		}
 	}
-	for _, p := range []string{link + "/source", link + "/hls/" + h.Streams.Version + "/..%2Fsource", "/s/" + strings.Repeat("a", 26) + "/info", "/s/-/info", "/open/../main.go"} {
+	for _, p := range []string{link + "/" + hidden + "/source", link + "/" + shown + "/video.mp4", link + "/" + hidden + "/hls/" + h.Streams.Version + "/..%2Fsource", "/s/" + strings.Repeat("a", 26) + "/info", "/s/-/info", "/open/../main.go"} {
 		if w := s.as("", false, "GET", p, ""); w.Code == 200 {
 			t.Errorf("%s: %d", p, w.Code)
 		}

@@ -1,16 +1,24 @@
 // Reelhouse's page. Everything shown comes from /api/all, then from the live events.
-import { h, rate, clock, qualityName, play } from './player.js'
+import { h, rate, clock, qualityName, languageName, Player, autoNext, shortcuts } from './player.js'
+import { Together } from './together.js'
+import * as more from './more.js'
 
 const $ = id => document.getElementById(id)
-const videos = new Map()   // id -> video
+export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
-let me = {}, free = 0, trashDays = 14, sort = localStorage.sort || 'new', watching = null
+export const albums = new Map()   // id -> album
+const places = new Map()   // video id -> how far this person is: {at, of, done, when}
+let people = [], canWrite = false // who can be chosen; whether the server can write subtitles
+export let me = {}, watching = null, pushKey = ''
+let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
+let mini = null             // the video that plays on in the corner
+const rooms = new Map()      // where people watch something together now
 let clicked = false // a click on a video is being handled: it plays by itself
 
-async function api(method, path, body) {
+export async function api(method, path, body, keepalive) {
   let r
   try {
-    r = await fetch(path, { method, headers: { 'X-Reelhouse': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body), redirect: 'manual' })
+    r = await fetch(path, { method, headers: { 'X-Reelhouse': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body), redirect: 'manual', keepalive })
   } catch { throw Object.assign(new Error("The server can't be reached."), { offline: true }) }
   if (r.type === 'opaqueredirect' || r.status === 401) throw Object.assign(new Error('Your sign-in ended. Load the page again to sign in.'), { status: 401 })
   if (r.status === 204) return null
@@ -20,14 +28,14 @@ async function api(method, path, body) {
 }
 
 // ---- words for numbers
-const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB'
+export const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB'
 function left(s) {
   if (!isFinite(s) || s <= 0) return ''
   if (s < 60) return `${Math.ceil(s)} s left`
   if (s < 3600) return `${Math.round(s / 60)} min left`
   return `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min left`
 }
-function ago(d) {
+export function ago(d) {
   const s = (Date.now() - new Date(d)) / 1000
   if (s < 60) return 'just now'
   if (s < 3600) return `${Math.floor(s / 60)} min ago`
@@ -37,8 +45,15 @@ function ago(d) {
 const lines = i => Math.min(i.width, i.height) + 'p'
 const channels = n => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' })[n] || n + ' channels'
 const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].includes(v.streams?.status)
-const mine = v => !me.guest && (v.owner === me.name || me.admin)
-const marks = v => me.guest ? '' : [v.private && me.public ? 'only people with an account' : '', v.share ? 'shared with a link' : ''].filter(Boolean).join(' · ')
+export const mine = v => !me.guest && (v.owner === me.name || me.admin)
+const works = sh => sh && (!sh.ends || new Date(sh.ends) > Date.now())
+const who = name => name === me.name ? 'you' : people.find(p => p.name === name)?.shown || name
+const marks = v => me.guest ? '' : [v.only?.length ? 'only for ' + (v.only.map(who).filter(n => n !== 'you' || v.owner !== me.name).join(', ')) : v.private && me.public ? 'only people with an account' : '', works(v.share) ? 'shared with a link' : ''].filter(Boolean).join(' · ')
+const likes = v => [v.hearts?.length ? `♥ ${v.hearts.length}` : '', v.comments?.length ? `${v.comments.length} ${v.comments.length === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' · ')
+export const shows = v => v && !v.deleted && v.result
+export const mineAlbum = a => !me.guest && (a.owner === me.name || me.admin)
+const inAlbum = a => a.videos.map(id => videos.get(id)).filter(v => v && !v.deleted)
+export const link = (v, a, t) => `#/v/${v.id}${a ? '/a/' + a.id : ''}${t ? '?t=' + Math.floor(t) : ''}`
 const busy = v => !v.deleted && ['checking', 'queued', 'converting'].includes(v.status)
 
 // codecs says what a video is and what it's turned into: "HEVC (H.265) 2160p → H.264 1080p".
@@ -69,29 +84,49 @@ const streamsTitle = v => v.streams.qualities ? `Making qualities for streaming:
 
 // ---- messages and dialogs
 let toastTimer
-function toast(text, label, action) {
+export function toast(text, label, action) {
   clearTimeout(toastTimer)
   $('toast').replaceChildren(h('span', {}, text), label ? h('button', { onclick: () => { $('toast').hidden = true; action() } }, label) : '')
   $('toast').hidden = false
   toastTimer = setTimeout(() => { $('toast').hidden = true }, label ? 9000 : 5000)
 }
-async function attempt(f) { try { return await f() } catch (e) { toast(e.message); return undefined } }
+export async function attempt(f) { try { return await f() } catch (e) { toast(e.message); return undefined } }
 
-function dialog(...content) {
+export function dialog(...content) {
   $('dialog').replaceChildren(...content)
   if (!$('dialog').open) $('dialog').showModal()
 }
-const close = () => $('dialog').close()
+export const close = () => $('dialog').close()
 
-function confirmThen(title, text, label, action) {
+export function confirmThen(title, text, label, action) {
   dialog(h('form', { method: 'dialog', onsubmit: action }, h('h2', {}, title), h('p', {}, text),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'bad' }, label))))
 }
 
-// The choice of who can watch, when the site is open to anyone.
-const whoChoice = (name, isPrivate) => h('label', {}, 'Who can watch', h('select', { name }, h('option', { value: '', selected: !isPrivate }, me.public ? 'Anyone who opens Reelhouse, without an account too' : 'Everyone who can open Reelhouse'),
-  h('option', { value: '1', selected: isPrivate }, 'Only people with an account')),
-  me.public ? h('span', { class: 'hint' }, 'Reelhouse is open to anyone on the internet who finds its address.') : h('span', { class: 'hint' }, 'This matters when an admin opens Reelhouse to anyone. Now it needs an account.'))
+// The choice of who can watch: everyone, people with an account (when the site is open to anyone), or chosen people.
+export function whoChoice(v = {}) {
+  const others = people.filter(p => p.name !== me.name && p.name !== v.owner)
+  const now = v.only?.length ? 'chosen' : v.private && (me.public || v.id) ? 'accounts' : ''
+  const list = h('fieldset', { class: 'people', hidden: now !== 'chosen' }, h('legend', {}, 'Who can watch it, next to you and the admins'),
+    others.length ? others.map(p => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'only', value: p.name, checked: !!v.only?.includes(p.name) }), p.shown))
+      : h('p', { class: 'hint' }, 'Nobody else has opened Reelhouse yet. People can be chosen once they have.'))
+  const hint = h('span', { class: 'hint' })
+  const tell = x => { hint.textContent = x === '' && me.public ? 'Reelhouse is open to anyone on the internet who finds its address.' : '' }
+  tell(now)
+  return h('div', { class: 'field' }, h('label', {}, 'Who can watch', h('select', { name: 'who', onchange: e => { list.hidden = e.target.value !== 'chosen'; tell(e.target.value) } },
+    h('option', { value: '', selected: now === '' }, me.public ? 'Anyone who opens Reelhouse, without an account too' : 'Everyone who can open Reelhouse'),
+    me.public || now === 'accounts' ? h('option', { value: 'accounts', selected: now === 'accounts' }, 'Only people with an account') : '',
+    h('option', { value: 'chosen', selected: now === 'chosen' }, 'Only people I choose')), hint), list)
+}
+export function whoOf(d) {
+  const only = d.get('who') === 'chosen' ? d.getAll('only') : []
+  if (d.get('who') === 'chosen' && !only.length) throw new Error('Choose at least one person who can watch it.')
+  return { private: d.get('who') === 'accounts', only }
+}
+const albumChoice = () => {
+  const list = [...albums.values()].filter(a => mineAlbum(a) || a.open)
+  return list.length ? h('label', {}, 'Put in album', h('select', { name: 'album' }, h('option', { value: '' }, 'None'), list.map(a => h('option', { value: a.id }, a.title)))) : ''
+}
 
 const sizes = [[0, 'Keep the original size'], [1440, 'At most 1440p'], [1080, 'At most 1080p'], [720, 'At most 720p'], [480, 'At most 480p']]
 const sizeChoice = (name, value) => h('select', { name }, sizes.map(([n, t]) => h('option', { value: String(n), selected: n === value }, t)))
@@ -112,18 +147,25 @@ function choose(files) {
   showWork(); pump()
   if (!fresh.length) return
   const names = fresh.map(f => h('input', { type: 'text', value: f.name.replace(/\.[^.]+$/, '').replaceAll('_', ' '), maxlength: '200', required: true, 'aria-label': `Title for ${f.name}` }))
-  const total = fresh.reduce((n, f) => n + f.size, 0)
+  const total = fresh.reduce((n, f) => n + f.size, 0), notes = fresh.map(() => h('p', { class: 'twin', hidden: true })), skip = fresh.map(() => false)
+  more.twins(fresh).then(list => list.forEach((v, i) => {
+    if (!v) return
+    skip[i] = true
+    notes[i].replaceChildren(`This one is here already: “${v.title}”${v.deleted ? ', in the trash' : ''}. `, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: e => { skip[i] = e.target.checked } }), 'Skip it'))
+    notes[i].hidden = false
+  }))
   dialog(h('form', { method: 'dialog', onsubmit: e => {
     const d = new FormData(e.target)
+    let audience
+    try { audience = whoOf(d) } catch (x) { e.preventDefault(); return toast(x.message) }
     localStorage.maxShort = d.get('max')
-    if (d.has('private')) localStorage.private = d.get('private')
-    fresh.forEach((f, i) => uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
-      maxShort: Number(d.get('max')), keepSource: d.has('keep'), private: !!d.get('private'), state: 'waiting' }))
+    fresh.forEach((f, i) => skip[i] || uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
+      maxShort: Number(d.get('max')), keepSource: d.has('keep'), album: d.get('album') || '', ...audience, state: 'waiting' }))
     showWork(); pump()
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
-    h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names)),
+    h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))),
     h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')),
-    me.public ? whoChoice('private', !!localStorage.private) : '',
+    whoChoice(), albumChoice(),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
     total > free ? h('p', { class: 'error' }, `Only ${size(free)} is free on the server.`) : '',
@@ -146,7 +188,7 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private })).id
+      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, keepSource: u.keepSource, private: u.private, only: u.only, album: u.album })).id
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -272,12 +314,56 @@ function showJob(key) {
 }
 
 // ---- the library
-function shot(v) {
-  const failed = v.status === 'failed'
-  return h('a', { class: 'shot', href: '#/v/' + v.id, tabindex: '-1', 'aria-hidden': 'true' },
+export function shot(v, to = link(v)) {
+  const failed = v.status === 'failed', p = places.get(v.id), seen = h('span', { class: 'seen', hidden: !p || p.at < 5 })
+  if (p) seen.style.width = (p.done ? 100 : Math.min(100, p.at * 100 / p.of)) + '%'
+  return h('a', { class: 'shot', href: to, tabindex: '-1', 'aria-hidden': 'true' },
     v.picture ? h('img', { src: `/media/${v.id}/picture.jpg?v=${v.picture}`, alt: '', loading: 'lazy' }) : '',
     busy(v) || failed ? h('span', { class: 'state' }, failed ? 'Not converted' : v.status === 'converting' ? 'Converting' : 'Waiting') : '',
-    v.source || v.result ? h('span', { class: 'time' }, clock((v.result || v.source).duration)) : '')
+    v.source || v.result ? h('span', { class: 'time' }, clock((v.result || v.source).duration)) : '', seen)
+}
+
+// going lists the videos this person began and didn't finish, the last one first.
+const going = () => [...places].filter(([id, p]) => !p.done && p.at > 10 && shows(videos.get(id))).sort((a, b) => b[1].when.localeCompare(a[1].when)).slice(0, 12).map(([id]) => videos.get(id))
+const forget = v => attempt(() => api('DELETE', `/api/videos/${v.id}/place`))
+
+function row(title, extra, tiles) {
+  return h('section', { class: 'shelf' }, h('div', { class: 'bargroup' }, h('h2', {}, title), extra), h('div', { class: 'row-of' }, tiles))
+}
+function shelves() {
+  const list = going(), all = [...albums.values()].sort((a, b) => b.made.localeCompare(a.made))
+  const past = me.guest ? [] : more.onThisDay(), now = [...rooms.values()].filter(r => shows(videos.get(r.video)) && r.people.length)
+  return [now.length ? row('Watching together now', '', now.map(r => { const v = videos.get(r.video), to = link(v) + '/t/' + r.id; return h('article', { class: 'tile' }, shot(v, to), h('h3', {}, h('a', { href: to }, v.title)), h('p', {}, `${r.people.join(', ')} · `, h('a', { href: to }, 'Join'))) })) : '',
+  list.length ? row('Continue watching', '', list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)),
+    h('p', {}, `${left(places.get(v.id).of - places.get(v.id).at)} · `, h('button', { class: 'link', 'aria-label': `Take “${v.title}” off this list`, onclick: () => forget(v) }, 'Take off'))))) : '',
+  past.length ? row('On this day', '', past.map(({ v, text }) => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: link(v) }, v.title)), h('p', {}, text)))) : '',
+  all.length || !me.guest && videos.size ? row('Albums', me.guest ? '' : h('button', { onclick: () => editAlbum() }, 'New album'), all.length ? all.map(albumTile) : h('p', { class: 'quiet' }, 'Put videos together, like a trip or a birthday.')) : '']
+}
+function albumTile(a) {
+  const list = inAlbum(a), cover = list.find(v => v.picture)
+  return h('article', { class: 'tile album' }, h('a', { class: 'shot', href: '#/a/' + a.id, tabindex: '-1', 'aria-hidden': 'true' }, cover ? h('img', { src: `/media/${cover.id}/picture.jpg?v=${cover.picture}`, alt: '', loading: 'lazy' }) : '',
+    h('span', { class: 'time' }, count(list.length))), h('h3', {}, h('a', { href: '#/a/' + a.id }, a.title)), h('p', {}, [a.ownerName, works(a.share) ? 'shared with a link' : ''].filter(Boolean).join(' · ')))
+}
+export const count = n => `${n} ${n === 1 ? 'video' : 'videos'}`
+
+// What was said in the videos is searched by the server, a moment after the last key.
+let heard = { q: '', list: [] }, hearing
+function listenFor(q) {
+  clearTimeout(hearing)
+  if (q === heard.q) return
+  if (q.length < 2) { heard = { q, list: [] }; return }
+  hearing = setTimeout(async () => {
+    const list = await api('GET', '/api/search?q=' + encodeURIComponent(q)).catch(() => [])
+    if ($('search').value.trim() !== q) return
+    heard = { q, list }
+    if (!watching) render()
+  }, 300)
+}
+function saidShelf() {
+  const list = heard.q === $('search').value.trim() ? heard.list.filter(f => shows(videos.get(f.id))) : []
+  if (!list.length) return ''
+  return h('section', { class: 'said' }, h('h2', {}, 'Said in the videos'), list.map(f => { const v = videos.get(f.id); return h('article', {}, shot(v, link(v, null, f.said[0].at)), h('div', {}, h('h3', {}, h('a', { href: link(v) }, v.title)),
+    f.said.map(x => h('p', {}, h('a', { href: link(v, null, x.at) || '' }, clock(x.at)), ' ', x.text)))) }))
 }
 
 function library(trash) {
@@ -299,13 +385,17 @@ function library(trash) {
   }
   const choice = h('select', { 'aria-label': 'Order', onchange: e => { sort = localStorage.sort = e.target.value; render() } },
     [['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'By title'], ['long', 'Longest first'], ['big', 'Largest first']].map(([v, t]) => h('option', { value: v, selected: v === sort }, t)))
-  $('view').replaceChildren(
-    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${list.length} ${list.length === 1 ? 'video' : 'videos'}${me.guest ? '' : ` · ${size(free)} free on the server`}`), choice),
-    list.length ? h('div', { class: 'grid' }, list.map(v => h('article', { class: 'tile' }, shot(v), h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
+  const rows = [...document.querySelectorAll('.row-of')].map(e => e.scrollLeft), found = words.length && !trash ? saidShelf() : ''
+  const choosing = more.picking && !me.guest
+  $('view').replaceChildren(...(words.length || trash || choosing ? [] : shelves()).filter(Boolean),
+    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${count(list.length)}${me.guest ? '' : ` · ${size(free)} free on the server`}`), h('div', { class: 'row' }, me.admin && !trash && !words.length ? h('button', { onclick: fromFolder }, 'Add from a folder') : '', me.guest || !list.length || choosing ? '' : h('button', { onclick: () => more.pick(true) }, 'Choose several'), choice)),
+    list.length ? h('div', { class: 'grid' }, list.map(v => h('article', { class: 'tile' }, choosing ? more.pickShot(v) : shot(v), h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
       h('p', {}, trash ? `Deleted ${ago(v.deleted)}` : [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')),
+      likes(v) && !trash ? h('p', {}, likes(v)) : '',
       h('p', {}, v.source ? (v.plan.mode === 'copy' ? `${v.source.video} ${lines(v.source)}` : codecs(v).split(', sound')[0].split(', AAC')[0]) : ''),
-      trash && mine(v) ? h('div', { class: 'row' }, small('Put back', () => restore(v)), small('Delete for good', () => erase(v))) : '')))
-      : h('p', { class: 'quiet' }, 'Nothing matches that search.'))
+      trash && mine(v) && !choosing ? h('div', { class: 'row' }, small('Put back', () => restore(v)), small('Delete for good', () => erase(v))) : '')))
+      : found ? '' : h('p', { class: 'quiet' }, 'Nothing matches that search.'), found, choosing ? more.pickBar(list, trash) : '')
+  document.querySelectorAll('.row-of').forEach((e, i) => { e.scrollLeft = rows[i] || 0 })
 }
 
 const restore = v => attempt(() => api('POST', `/api/videos/${v.id}/restore`))
@@ -326,9 +416,30 @@ function remove(v) {
 
 // ---- one video
 function leave() {
-  watching?.hls?.destroy()
-  if (watching?.player) { watching.player.removeAttribute('src'); watching.player.load() } // stops downloading it
+  const w = watching
+  if (!w) return
   watching = null
+  leaveRoom(w)
+  const { player } = w, { video } = player
+  if (!player.v || video.paused || video.ended || player.away) return player.close()
+  // It plays on in the corner, in the same element.
+  mini = w
+  player.small = true
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  $('mini').replaceChildren(h('div', { class: 'minibar' }, h('a', { href: link(player.v, albums.get(w.album)) }, player.v.title), h('button', { class: 'plain', 'aria-label': 'Stop and close', onclick: shutMini }, '✕')), player.frame)
+  $('mini').hidden = false
+}
+function shutMini() {
+  mini?.player.close()
+  mini = null
+  $('mini').hidden = true
+  $('mini').replaceChildren()
+}
+function leaveRoom(w) { w.room?.close(); w.room = null }
+
+async function together(v) {
+  const r = await attempt(() => api('POST', `/api/videos/${v.id}/together`, { at: watching?.player.video.currentTime || 0 }))
+  if (r) open(link(v) + '/t/' + r.id)
 }
 
 const stopStreams = v => attempt(() => api('DELETE', `/api/videos/${v.id}/streams`))
@@ -350,67 +461,276 @@ function streamsPanel(v) {
   if (Math.min(v.result.width, v.result.height) <= 480) return ''
   return [head, h('p', { class: s.error ? 'error' : 'quiet' }, s.error || 'It plays in one quality, whatever the connection.'), mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => makeStreams(v) }, 'Make qualities for streaming')) : '']
 }
-// showNext fills the list beside the player: the other videos, newest first, going on from the one that's open, so each
-// click moves on to one not seen yet.
-function showNext() {
-  const w = watching, all = [...videos.values()].filter(v => v.result && !v.deleted || v.id === w.id).sort((a, b) => b.added.localeCompare(a.added))
-  const here = all.findIndex(v => v.id === w.id), list = [...all.slice(here + 1), ...all.slice(0, here)].slice(0, 30)
-  const now = JSON.stringify(list.map(v => [v.id, v.title, v.picture, v.private, !!v.share]))
-  if (now === w.nextShown) return
-  w.nextShown = now
-  w.next.hidden = !list.length
-  w.next.replaceChildren(h('h2', {}, 'More videos'), ...list.map(v => h('article', {}, shot(v), h('div', {}, h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
-    h('p', {}, [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
+// The videos that come after this one: the album's, when it was opened from one, else the others from newest to oldest.
+function after(w) {
+  const a = albums.get(w.album)
+  if (a) { const list = inAlbum(a).filter(shows); return { a, list, here: list.findIndex(v => v.id === w.id) } }
+  const list = [...videos.values()].filter(v => shows(v) || v.id === w.id && !v.deleted).sort((a, b) => b.added.localeCompare(a.added))
+  return { list, here: list.findIndex(v => v.id === w.id) }
+}
+function following(w) {
+  if (w.room) return null // the others would be left behind
+  const { a, list, here } = after(w), v = here >= 0 && list[here + 1]
+  return v ? { title: v.title, go: () => open(link(v, a)) } : null
 }
 
-function watch(v) {
-  if (watching?.id !== v.id) {
-    leave()
-    watching = { id: v.id, screen: h('div', { class: 'screen' }), quality: h('div', { class: 'quality', hidden: true }), head: h('div', { class: 'head' }), about: h('p', { class: 'about' }), state: h('div', { class: 'panel' }), streamsBox: h('section', { class: 'panel' }), facts: h('section', { class: 'panel' }), next: h('aside', { class: 'next', 'aria-label': 'More videos' }) }
-    $('view').replaceChildren(h('div', { class: 'watch' }, h('div', { class: 'part' }, watching.screen, watching.quality, watching.head, watching.about), watching.next,
-      h('div', { class: 'part more' }, watching.state, watching.streamsBox, watching.facts)))
+// showNext fills the list beside the player. Without an album it goes on from the video that's open, so each click moves
+// on to one not seen yet.
+function showNext() {
+  const w = watching, { a, list, here } = after(w), shown = a ? list : [...list.slice(here + 1), ...list.slice(0, Math.max(0, here))].slice(0, 30)
+  const now = JSON.stringify([a?.title, w.id, autoNext.on, shown.map(v => [v.id, v.title, v.picture, marks(v), Math.floor((places.get(v.id)?.at || 0) / 30)])])
+  if (now === w.nextShown) return
+  w.nextShown = now
+  w.next.hidden = !shown.length
+  w.next.replaceChildren(a ? h('h2', {}, h('a', { href: '#/a/' + a.id }, a.title)) : h('h2', {}, 'More videos'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: autoNext.on, onchange: e => { autoNext.on = e.target.checked } }), 'Play the next one by itself'),
+    ...shown.map(v => h('article', { class: v.id === w.id ? 'here' : '' }, shot(v, link(v, a)), h('div', {}, h('h3', {}, h('a', { href: link(v, a), 'aria-current': v.id === w.id ? 'true' : undefined }, v.title)),
+      h('p', {}, [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
+}
+
+// keep tells the server how far this person is; guests' own browsers keep it.
+function keep(v, at, last) {
+  if (me.guest) { if (last) localStorage.removeItem('at-' + v.id); else localStorage['at-' + v.id] = Math.floor(at); return }
+  api('PUT', `/api/videos/${v.id}/place`, { at }, true).catch(() => {})
+}
+function begunAt(v) {
+  const p = me.guest ? { at: Number(localStorage['at-' + v.id]) || 0 } : places.get(v.id)
+  return p && !p.done && p.at > 5 && p.at < v.result.duration - 5 ? p.at : 0
+}
+
+function watch(v, album, t, room) {
+  if (!watching) {
+    const box = (tag, c, more) => h(tag, { class: c, ...more })
+    const old = mini, screen = old?.screen || box('div', 'screen'), quality = old?.quality || box('div', 'quality', { hidden: true })
+    if (old) { mini = null; old.player.small = false; screen.replaceChildren(old.player.frame); $('mini').hidden = true; $('mini').replaceChildren() }
+    watching = Object.assign(old || { screen, quality, player: new Player(screen, quality) }, { nextShown: '', talked: undefined, room: null, roomBox: box('section', 'panel', { hidden: true }), chapters: box('section', 'panel'), read: box('section', 'panel', { hidden: true }), trim: box('section', 'panel', { hidden: true }), head: box('div', 'head'), about: box('p', 'about'), state: box('div', 'panel'), talk: box('section', 'panel'), subs: box('section', 'panel'),
+      streamsBox: box('section', 'panel'), facts: box('section', 'panel'), next: box('aside', 'next', { 'aria-label': 'More videos' }) })
+    const w = watching
+    $('view').replaceChildren(h('div', { class: 'watch' }, h('div', { class: 'part' }, screen, quality, w.trim, w.head, w.about), w.next,
+      h('div', { class: 'part more' }, w.state, w.roomBox, w.chapters, w.read, w.talk, w.subs, w.streamsBox, w.facts)))
   }
   const w = watching
+  if (w.id !== v.id) { w.id = v.id; w.plays = undefined; w.streams = undefined; w.made = undefined; w.trim.hidden = true; w.talked = undefined; w.talk.replaceChildren(); w.asked = t }
+  else if (t !== undefined && t !== w.asked) { w.asked = t; w.player.video.currentTime = t; w.player.begin() }
+  w.album = album
+  if (w.room && w.room.id !== room) leaveRoom(w)
   document.title = `${v.title} · Reelhouse`
   showNext()
 
   // The player stays as it is while other things about the video change.
-  const plays = v.result && !v.deleted ? `${v.id} ${v.result.size} ${v.took}` : ''
+  const plays = v.result && !v.deleted ? `${v.id} ${v.made || ''} ${v.result.size} ${v.took}` : ''
   const streams = v.streams?.status === 'ready' ? v.streams.version : ''
   // The qualities, once made, are used from the next time, unless it isn't playing yet. If they're gone, so is their player.
-  const untouched = w.player && w.player.paused && !w.player.played.length
-  if (plays !== w.plays || !plays || (streams !== w.streams && (untouched || w.streams))) {
-    const at = plays === w.plays && w.player ? w.player.currentTime : 0 // the same video, played another way: go on there
-    w.plays = plays
-    w.streams = plays && streams
-    if (plays) play(w, v, `/media/${v.id}`, at, clicked)
+  if (plays !== w.plays || !plays || (streams !== w.streams && (!w.player.used || w.streams))) {
+    const same = plays === w.plays && w.player.v, at = same ? w.player.video.currentTime : 0 // the same video, played another way: go on there
+    const on = same && !w.player.video.paused
+    if (plays) w.player.show(v, `/media/${v.id}`, { from: at || (room ? 0 : t || begunAt(v)), tv: me.guest ? null : async () => (await api('POST', `/api/videos/${v.id}/tv`)).url, start: clicked || on, onplace: (at, last) => keep(v, at, last), next: () => following(w), help: keysHelp })
     else {
-      w.hls?.destroy(); w.hls = null
-      w.quality.hidden = true
-      w.player = null
+      w.player.stop()
       w.screen.replaceChildren(h('p', {}, v.deleted ? 'This video is in the trash.' : v.status === 'failed' ? 'This video couldn’t be converted.' : 'It can be watched here as soon as it’s converted.'))
     }
+    w.plays = plays
+    w.streams = plays && streams
+    w.words = v.subs?.version
+  } else if (w.player.v) { // subtitles and timeline pictures come in while it plays
+    w.player.v = { ...w.player.v, subs: v.subs, preview: v.preview, chapters: v.chapters }
+    w.player.marks?.()
+    if (w.words !== v.subs?.version) { w.words = v.subs?.version; w.player.subtitles() }
   }
 
+  if (room && plays && !w.room && !me.guest) w.room = new Together(room, w.player, w.roomBox, () => { const v = videos.get(w.id); leaveRoom(w); if (watching === w && v) { history.replaceState(null, '', link(v)); render() } })
+
+  const hearts = v.hearts || [], loved = hearts.includes(me.name)
   w.head.replaceChildren(h('div', {}, h('h1', {}, v.title), h('p', { class: 'quiet' }, [v.ownerName ? `${v.ownerName} added it ${ago(v.added)}` : `Added ${ago(v.added)}`, marks(v), v.recorded ? `filmed ${new Date(v.recorded).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''].filter(Boolean).join(' · '))),
     h('div', { class: 'buttons' }, v.deleted ? (mine(v) ? [h('button', { onclick: () => restore(v) }, 'Put back'), h('button', { class: 'bad', onclick: () => erase(v) }, 'Delete for good')] : [])
-      : [v.result ? h('a', { class: 'button', href: `/media/${v.id}/video.mp4?download` }, 'Download') : '',
-        mine(v) && v.result ? h('button', { onclick: () => share(v) }, v.share ? 'Shared' : 'Share') : '', mine(v) ? h('button', { onclick: () => edit(v) }, 'Edit') : '', mine(v) ? h('button', { class: 'bad', onclick: () => remove(v) }, 'Delete') : '']))
+      : [me.guest ? '' : h('button', { class: 'heart', 'aria-pressed': String(loved), 'aria-label': `Like it (${hearts.length})`, title: hearts.length ? 'Liked by ' + hearts.map(who).join(', ') : 'Like it', onclick: () => attempt(() => api(loved ? 'DELETE' : 'POST', `/api/videos/${v.id}/heart`)) }, loved ? '♥' : '♡', hearts.length ? ` ${hearts.length}` : ''),
+        mine(v) && v.result ? h('button', { onclick: () => share('videos', v) }, works(v.share) ? 'Shared' : 'Share') : '', me.guest ? '' : h('button', { onclick: () => toAlbum(v) }, 'Album'),
+        mine(v) && v.status === 'ready' ? h('button', { onclick: () => trimmer(v) }, 'Trim') : '', !me.guest && v.result && v.status === 'ready' ? [h('button', { onclick: () => trimmer(v, true) }, 'Clip'), w.room ? '' : h('button', { onclick: () => together(v) }, 'Watch together')] : '',
+        v.result ? h('button', { onclick: () => more.download(v) }, 'Download') : '',
+        mine(v) ? h('button', { onclick: () => edit(v) }, 'Edit') : '', mine(v) ? h('button', { class: 'bad', onclick: () => remove(v) }, 'Delete') : '']))
   w.about.textContent = v.description
   w.about.hidden = !v.description
 
   const again = mine(v) && v.hasSource && !v.deleted && (v.status === 'failed' || v.status === 'ready')
   w.state.hidden = !(busy(v) || (v.error && !v.deleted))
   w.state.replaceChildren(...(busy(v) ? [h('h2', {}, codecs(v) || 'Checking the file'), h('p', { class: 'quiet doing' }, doing(v)), bar('Conversion')] :
-    [h('p', { class: 'error' }, v.error), again && v.status === 'failed' ? h('div', { class: 'buttons' }, h('button', { onclick: () => convertAgain(v) }, 'Try again')) : '']))
+    [h('p', { class: 'error' }, v.error), (again || v.clips && !v.hasSource && mine(v)) && v.status === 'failed' ? h('div', { class: 'buttons' }, h('button', { onclick: () => v.hasSource ? convertAgain(v) : attempt(() => api('POST', `/api/videos/${v.id}/convert`)) }, 'Try again')) : '']))
   if (busy(v)) setBar(w.state.querySelector('.bar'), v.progress?.percent || 0)
 
+  talk(w, v)
+  const parts = more.chaptersPanel(v, w.player)
+  w.chapters.hidden = !parts
+  w.chapters.replaceChildren(...(parts || []))
+  more.readAlong(w.read, v, w.player)
+  const words = subsPanel(v)
+  w.subs.hidden = !words
+  w.subs.replaceChildren(...(words || []))
   const box = streamsPanel(v)
   w.streamsBox.hidden = !box
   w.streamsBox.replaceChildren(...(box || []))
 
   w.facts.hidden = !v.source
   if (v.source) w.facts.replaceChildren(...facts(v, again))
+}
+
+const keysHelp = () => dialog(h('h2', {}, 'Keys'), h('table', {}, h('tbody', {}, shortcuts.map(([k, t]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, t))))), h('div', { class: 'buttons' }, h('button', { class: 'main', onclick: close }, 'Close')))
+
+// ---- comments. What someone is writing stays while others' comments come in.
+function talk(w, v) {
+  w.talk.hidden = me.guest || !!v.deleted
+  if (w.talk.hidden) return
+  if (!w.talk.firstChild) {
+    const text = h('textarea', { rows: '2', maxlength: '2000', placeholder: 'Write a comment', 'aria-label': 'Write a comment' })
+    w.talk.replaceChildren(h('h2', {}, 'Comments'), h('ul', { class: 'comments' }), h('form', { class: 'write', onsubmit: e => {
+      e.preventDefault()
+      if (!text.value.trim()) return
+      attempt(async () => { await api('POST', `/api/videos/${w.id}/comments`, { text: text.value }); text.value = '' })
+    } }, text, h('button', {}, 'Send')))
+  }
+  const list = v.comments || [], now = JSON.stringify(list)
+  if (now === w.talked) return
+  w.talked = now
+  w.talk.querySelector('h2').textContent = list.length ? `Comments (${list.length})` : 'Comments'
+  w.talk.querySelector('ul').replaceChildren(...list.map(c => h('li', {}, h('p', { class: 'quiet' }, h('b', {}, c.shown), ` ${ago(c.when)} `, c.who === me.name || mine(v) ? h('button', { class: 'link', 'aria-label': `Delete the comment of ${c.shown}`,
+    onclick: () => attempt(() => api('DELETE', `/api/videos/${v.id}/comments/${c.id}`)) }, 'Delete') : ''), h('p', { class: 'text' }, c.text))))
+}
+
+// ---- subtitles
+const languages = ['en', 'nl', 'de', 'fr', 'es', 'pt', 'it', 'pl', 'ru', 'uk', 'tr', 'ar', 'fa', 'he', 'hi', 'bn', 'ur', 'zh', 'ja', 'ko', 'vi', 'th', 'id', 'tl', 'sv', 'da', 'no', 'fi', 'cs', 'sk', 'hu', 'ro', 'bg', 'el', 'hr', 'sr', 'ca', 'cy', 'af']
+function subsPanel(v) {
+  const s = v.subs
+  if (v.deleted || v.status !== 'ready' || me.guest) return ''
+  const listen = canWrite && v.result?.audio // it has something to listen to
+  if (!s && !listen && !mine(v)) return ''
+  const file = h('input', { type: 'file', accept: '.srt,.vtt,text/vtt', hidden: true, onchange: e => attempt(async () => {
+    const f = e.target.files[0]
+    if (!f) return
+    if (f.size > 3e6) throw new Error('That file is too large for subtitles.')
+    await api('PUT', `/api/videos/${v.id}/subtitles`, { text: await f.text() })
+    toast('The subtitles are in.')
+  }) })
+  const own = [file, h('button', { onclick: () => file.click() }, 'Use my own file')]
+  const make = label => listen ? h('button', { onclick: () => askLanguage(v) }, label) : ''
+  const head = h('h2', {}, 'Subtitles')
+  if (s?.status === 'making') {
+    const b = bar('Writing the subtitles')
+    setBar(b, s.percent || 0)
+    return [head, h('p', { class: 'quiet' }, `The server is listening to the video and writing them. ${Math.floor(s.percent || 0)}%`), b, mine(v) ? h('div', { class: 'buttons' }, h('button', { onclick: () => dropSubs(v) }, 'Stop')) : '']
+  }
+  if (s?.status === 'ready') return [head, h('p', { class: 'quiet' }, s.own ? 'From someone’s own file.' : `Written by the server${s.lang ? `, in ${languageName(s.lang)}` : ''}. It mishears things now and then.`, ' Turn them on in the player.'),
+    h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/subtitles.vtt?v=${s.version}`, download: v.title + '.vtt' }, 'Download'), mine(v) ? [make('Write again…'), ...own, h('button', { class: 'bad', onclick: () => confirmThen('Delete the subtitles?', 'They can be written again later.', 'Delete the subtitles', () => dropSubs(v)) }, 'Delete')] : '')]
+  const text = s?.status === 'failed' ? s.error : s?.status === 'none' ? 'There are none.' : listen ? s?.error || 'They’re written when the server has nothing else to do.' : 'There are none yet.'
+  return [head, h('p', { class: s?.status === 'failed' ? 'error' : 'quiet' }, text), mine(v) ? h('div', { class: 'buttons' }, make('Write them now…'), ...own) : '']
+}
+const dropSubs = v => attempt(() => api('DELETE', `/api/videos/${v.id}/subtitles`))
+function askLanguage(v) {
+  dialog(h('form', { method: 'dialog', onsubmit: e => { const lang = new FormData(e.target).get('lang'); attempt(() => api('POST', `/api/videos/${v.id}/subtitles`, { lang })) } }, h('h2', {}, 'Write the subtitles'),
+    h('label', {}, 'Language spoken', h('select', { name: 'lang' }, h('option', { value: 'auto' }, 'Find out by itself'), languages.map(c => [languageName(c), c]).sort((a, b) => a[0].localeCompare(b[0])).map(([t, c]) => h('option', { value: c }, t))),
+      h('span', { class: 'hint' }, 'Choosing it helps when the video begins with music or has little speech.')),
+    h('p', { class: 'quiet' }, 'The sound stays on the server.'), h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Write them'))))
+}
+
+// ---- trimming
+// With clip, the part goes to the highlights and the video stays as it is.
+function trimmer(v, clip) {
+  const w = watching, video = w.player.video, d = v.result.duration
+  let from = 0, to = d, ending
+  const range = (label, value, f) => h('label', {}, label, h('input', { type: 'range', min: '0', max: String(d), step: '0.1', value: String(value), oninput: e => { f(Number(e.target.value)); video.pause() } }))
+  const text = h('p', {}), start = range('Start', 0, n => { from = Math.min(n, to - 1); show(from) }), end = range('End', d, n => { to = Math.max(n, from + 1); show(to) })
+  const exact = s => clock(s) + '.' + Math.floor(s * 10 % 10)
+  const save = clip ? h('button', { class: 'main', onclick: () => { more.addClip(v, from, to); shut() } }, 'Add to highlights') : h('button', { class: 'main', onclick: () => attempt(async () => { await api('POST', `/api/videos/${v.id}/trim`, { from, to }); shut(); toast('It’s being trimmed. The video as it was still plays meanwhile.') }) }, 'Trim')
+  const show = at => {
+    start.lastChild.value = from; end.lastChild.value = to
+    text.textContent = `Keeps ${exact(from)} to ${exact(to)}: ${exact(to - from)} of ${exact(d)}.`
+    save.disabled = !clip && from < 0.05 && to > d - 0.05
+    if (at !== undefined) video.currentTime = at
+  }
+  const shut = () => { w.trim.hidden = true; clearInterval(ending) }
+  const button = (t, f, c) => h('button', { class: c, onclick: f }, t)
+  w.trim.replaceChildren(h('h2', {}, clip ? 'Clip for highlights' : 'Trim'), h('p', { class: 'quiet' }, clip ? 'Choose a part to join with parts of other videos. This video stays as it is.' : 'Choose what to keep. The whole video is kept too, so you can bring it back, until you delete it to free its space.'), start, end, text,
+    h('div', { class: 'buttons' }, button('Start at this moment', () => { from = Math.min(video.currentTime, to - 1); show() }), button('End at this moment', () => { to = Math.max(video.currentTime, from + 1); show() }),
+      button('Play what’s kept', () => {
+        video.currentTime = from
+        video.play().catch(() => {})
+        clearInterval(ending)
+        ending = setInterval(() => { if (video.currentTime >= to) { video.pause(); clearInterval(ending) } }, 60)
+      })),
+    h('div', { class: 'buttons' }, v.trimmed && !clip ? button('Bring back the whole video', () => attempt(async () => { await api('POST', `/api/videos/${v.id}/trim`, { from: 0, to: 0 }); shut(); toast('The whole video is coming back.') })) : '', button('Cancel', shut), save))
+  w.trim.hidden = false
+  show()
+  w.trim.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+// ---- albums
+function editAlbum(a) {
+  dialog(h('form', { method: 'dialog', onsubmit: e => {
+    e.preventDefault()
+    const d = new FormData(e.target), body = { title: d.get('title'), description: d.get('description'), open: d.has('open') }
+    attempt(async () => { const x = await api(a ? 'PATCH' : 'POST', '/api/albums' + (a ? '/' + a.id : ''), body); albums.set(x.id, x); close(); if (!a) location.hash = '#/a/' + x.id })
+  } }, h('h2', {}, a ? 'Edit album' : 'New album'), h('label', {}, 'Name', h('input', { type: 'text', name: 'title', value: a?.title || '', maxlength: '200', required: true })),
+    h('label', {}, 'Description', h('textarea', { name: 'description', rows: '3', maxlength: '5000' }, a?.description || '')),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'open', checked: !!a?.open }), 'Everyone with an account can add videos'),
+    h('p', { class: 'quiet' }, 'People see an album when they can watch at least one video in it, and only those videos.'),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, a ? 'Save' : 'Make it'))))
+}
+function toAlbum(v) {
+  const list = [...albums.values()].filter(a => mineAlbum(a) || a.open).sort((a, b) => a.title.localeCompare(b.title)), name = h('input', { type: 'text', maxlength: '200', 'aria-label': 'Name of a new album', placeholder: 'New album' })
+  dialog(h('form', { method: 'dialog', onsubmit: e => {
+    e.preventDefault()
+    const on = new FormData(e.target).getAll('in')
+    attempt(async () => {
+      for (const a of list) {
+        const was = a.videos.includes(v.id), is = on.includes(a.id)
+        if (is && !was) await api('POST', `/api/albums/${a.id}/videos`, { videos: [v.id] })
+        if (was && !is) await api('DELETE', `/api/albums/${a.id}/videos/${v.id}`)
+      }
+      if (name.value.trim()) await api('POST', '/api/albums', { title: name.value, videos: [v.id] })
+      close(); toast('Saved.')
+    })
+  } }, h('h2', {}, 'Albums with this video'), h('div', { class: 'chosen' }, list.map(a => { const is = a.videos.includes(v.id); return h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'in', value: a.id, checked: is, disabled: is && !mineAlbum(a) && !mine(v) }), a.title) }), name),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
+}
+function addVideos(a) {
+  const list = [...videos.values()].filter(v => !v.deleted && !a.videos.includes(v.id)).sort((x, y) => y.added.localeCompare(x.added))
+  dialog(h('form', { method: 'dialog', onsubmit: e => { const ids = new FormData(e.target).getAll('v'); if (ids.length) attempt(() => api('POST', `/api/albums/${a.id}/videos`, { videos: ids })) } }, h('h2', {}, `Add videos to “${a.title}”`),
+    list.length ? h('div', { class: 'chosen' }, list.map(v => h('label', { class: 'check pick' }, h('input', { type: 'checkbox', name: 'v', value: v.id }), v.picture ? h('img', { src: `/media/${v.id}/picture.jpg?v=${v.picture}`, alt: '', loading: 'lazy' }) : h('i'), h('span', {}, v.title)))) : h('p', { class: 'quiet' }, 'All videos are in it already.'),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add'))))
+}
+function albumPage(a) {
+  const list = inAlbum(a), can = mineAlbum(a), first = list.find(shows)
+  document.title = `${a.title} · Reelhouse`
+  const move = (i, by) => { const ids = list.map(v => v.id); [ids[i], ids[i + by]] = [ids[i + by], ids[i]]; attempt(() => api('PATCH', '/api/albums/' + a.id, { videos: ids })) }
+  $('view').replaceChildren(h('div', { class: 'albumhead' }, h('div', { class: 'head' }, h('div', {}, h('h1', {}, a.title), h('p', { class: 'quiet' }, [count(list.length), a.ownerName ? `made by ${a.ownerName}` : '', a.open ? 'everyone can add videos' : '', works(a.share) ? 'shared with a link' : ''].filter(Boolean).join(' · '))),
+    h('div', { class: 'buttons' }, first ? h('a', { class: 'button main', href: link(first, a) }, 'Play all') : '', can || a.open && !me.guest ? h('button', { onclick: () => addVideos(a) }, 'Add videos') : '',
+      can ? [h('button', { onclick: () => share('albums', a) }, works(a.share) ? 'Shared' : 'Share'), h('button', { onclick: () => editAlbum(a) }, 'Edit'), h('button', { class: 'bad', onclick: () => confirmThen('Delete this album?', `Only the album “${a.title}” goes. The videos in it stay.`, 'Delete the album', () => attempt(async () => {
+        await api('DELETE', '/api/albums/' + a.id); location.hash = '#/' })) }, 'Delete')] : '')), a.description ? h('p', { class: 'about' }, a.description) : ''),
+  list.length ? h('div', { class: 'grid' }, list.map((v, i) => h('article', { class: 'tile' }, shot(v, link(v, a)), h('h3', {}, h('a', { href: link(v, a) }, v.title)), h('p', {}, [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')),
+    can || mine(v) ? h('div', { class: 'row' }, can && list.length > 1 ? [h('button', { class: 'small', disabled: i === 0, 'aria-label': `Move “${v.title}” forward`, onclick: () => move(i, -1) }, '←'), h('button', { class: 'small', disabled: i === list.length - 1, 'aria-label': `Move “${v.title}” back`, onclick: () => move(i, 1) }, '→')] : '',
+      small('Take out', () => attempt(() => api('DELETE', `/api/albums/${a.id}/videos/${v.id}`)))) : ''))) : h('div', { class: 'empty' }, h('h2', {}, 'No videos in it yet'), h('p', { class: 'quiet' }, 'Add some here, or press Album on a video.')))
+}
+
+// ---- adding files that are on the server already
+async function fromFolder() {
+  const x = await attempt(() => api('GET', '/api/import'))
+  if (!x) return
+  const ready = x.files.filter(f => !f.busy), foldered = ready.some(f => f.path.includes('/'))
+  const where = h('p', {}, 'Put videos in this folder on the server, then add them here. They’re moved, not copied.')
+  if (!ready.length) return dialog(h('h2', {}, 'Add from a folder'), where, h('p', {}, h('code', {}, x.folder)), h('p', { class: 'quiet' }, x.files.length ? `${count(x.files.length)} in it, still being copied. Try again in a moment.` : 'It’s empty now.'),
+    h('div', { class: 'buttons' }, h('button', { onclick: close }, 'Close'), h('button', { class: 'main', onclick: fromFolder }, 'Look again')))
+  dialog(h('form', { method: 'dialog', onsubmit: e => {
+    e.preventDefault()
+    const d = new FormData(e.target)
+    attempt(async () => {
+      const files = d.getAll('f')
+      if (!files.length) throw new Error('Choose at least one video.')
+      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), keepSource: d.has('keep'), albums: d.has('albums'), ...whoOf(d) })
+      close(); toast(`${count(r.added)} added. They’re converted one after another.`)
+    })
+  } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, ready.map(f => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !f.twin }), h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), f.twin ? ` · here already: “${f.twin}”` : ''))))),
+    foldered ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'albums', checked: true }), 'Make an album of each folder') : '',
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), whoChoice(),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), 'Keep the original files too'),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add them'))))
 }
 
 function facts(v, again) {
@@ -422,25 +742,49 @@ function facts(v, again) {
   return [h('h2', {}, 'Codecs and quality'), h('p', { class: 'quiet' }, p.why, r && p.mode !== 'copy' && v.took ? ` Converting took ${clock(v.took)}.` : ''),
     h('div', { class: 'tablebox' }, h('table', {}, h('thead', {}, h('tr', {}, h('td'), h('th', { scope: 'col' }, 'Uploaded'), h('th', { scope: 'col' }, r ? 'Plays as' : 'Converts to'))),
       h('tbody', {}, rows.map(([name, f, planned]) => { const a = f(s), b = r ? f(r) : planned ? planned() : '–'; return h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, a), h('td', { class: r && a !== b ? 'changed' : '' }, b)) })))),
-    mine(v) && v.hasSource && !v.deleted ? h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/source` }, `Download the uploaded file (${size(s.size)})`),
+    v.trimmed ? h('p', { class: 'quiet' }, `It’s trimmed: ${clock(v.trimmed.from)} to ${clock(v.trimmed.to)} of the whole video is kept.`) : '',
+    mine(v) && v.hasSource && !v.deleted ? h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/source` }, `Download the ${v.trimmed ? 'whole video' : 'uploaded file'} (${size(s.size)})`),
       again ? h('button', { onclick: () => convertAgain(v) }, 'Convert again…') : '',
-      v.status === 'ready' ? h('button', { class: 'bad', onclick: () => confirmThen('Delete the uploaded file?', `This frees ${size(s.size)}. The converted video stays, but it can’t be converted again. This can’t be undone.`, 'Delete the uploaded file',
-        () => attempt(() => api('DELETE', `/api/videos/${v.id}/source`))) }, 'Delete the uploaded file') : '') : '']
+      v.status === 'ready' ? h('button', { class: 'bad', onclick: () => confirmThen(v.trimmed ? 'Delete the whole video?' : 'Delete the uploaded file?', `This frees ${size(s.size)}. ${v.trimmed ? 'The trimmed video stays, but the parts that were cut off are gone' : 'The converted video stays, but it can’t be converted again'}. This can’t be undone.`, v.trimmed ? 'Delete the whole video' : 'Delete the uploaded file',
+        () => attempt(() => api('DELETE', `/api/videos/${v.id}/source`))) }, v.trimmed ? 'Delete the whole video' : 'Delete the uploaded file') : '') : '']
 }
 
-// ---- share links
-const shareLink = v => `${location.origin}/s/${v.share.token}`
-
-async function share(v) {
-  const now = v.share ? v : await attempt(() => api('POST', `/api/videos/${v.id}/share`))
+// ---- share links, of a video or an album (kind: videos or albums)
+async function share(kind, x) {
+  const path = `/api/${kind}/${x.id}/share`, album = kind === 'albums'
+  let now = works(x.share) ? x : await attempt(() => api('POST', path, {}))
   if (!now) return
-  const link = h('input', { type: 'text', readonly: true, value: shareLink(now), 'aria-label': 'Link', onfocus: e => e.target.select() })
+  const field = h('input', { type: 'text', readonly: true, value: `${location.origin}/s/${now.share.token}`, 'aria-label': 'Link', onfocus: e => e.target.select() })
+  const inside = album ? inAlbum(x).filter(shows) : [], theirs = inside.filter(v => v.owner !== now.share.by && !(now.share.admin && !v.private && !v.only?.length)).length
+  const closed = inside.filter(v => v.owner === now.share.by && (v.private || v.only?.length)).length
+  const day = d => { const t = new Date(d); return new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 10) }
+  const state = h('p', { class: 'quiet' }), ends = h('input', { type: 'date', min: day(Date.now()), value: now.share.ends ? day(now.share.ends) : '' }), password = h('input', { type: 'text', autocomplete: 'off', spellcheck: false, maxlength: '200' })
+  const off = h('button', { type: 'button', onclick: () => save({ password: '' }) }, 'Take it off')
+  const show = () => {
+    const sh = now.share
+    state.textContent = [sh.plays ? `Played ${sh.plays === 1 ? 'once' : sh.plays + ' times'} through the link` : 'Not played through the link yet', sh.ends ? `works until ${new Date(sh.ends).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : '', sh.locked ? 'asks for a password' : ''].filter(Boolean).join(' · ') + '.'
+    password.value = ''
+    password.placeholder = sh.locked ? 'It has one. Type to change it' : 'None'
+    off.hidden = !sh.locked
+  }
+  // The end is always sent with it, as it is in the field: without one the link works until it's turned off.
+  const save = body => attempt(async () => {
+    const until = ends.value ? new Date(ends.value + 'T23:59:59') : null
+    now = await api('POST', path, { ends: until, ...body })
+    show(); toast('Saved.')
+  })
+  ends.onchange = () => save({})
   dialog(h('form', { method: 'dialog', onsubmit: async e => {
     e.preventDefault()
-    try { await navigator.clipboard.writeText(link.value); toast('Link copied.'); close() } catch { link.focus(); toast('Copy the selected link.') }
-  } }, h('h2', {}, `Share “${v.title}”`), h('p', {}, 'Anyone with this link can watch this video, without an account, until you turn the link off. They can’t see other videos.'), link,
-    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'bad', onclick: () => attempt(async () => { await api('DELETE', `/api/videos/${v.id}/share`); close(); toast('The link is off.') }) }, 'Turn the link off'),
+    if (password.value) return save({ password: password.value })
+    try { await navigator.clipboard.writeText(field.value); toast('Link copied.'); close() } catch { field.focus(); toast('Copy the selected link.') }
+  } }, h('h2', {}, `Share “${x.title}”`), h('p', {}, album ? 'Anyone with this link can watch the videos in this album, without an account. Videos you add later come with it.' : 'Anyone with this link can watch this video, without an account. They can’t see other videos.'),
+    theirs ? h('p', { class: 'quiet' }, `${count(theirs)} of others ${theirs === 1 ? 'isn’t' : 'aren’t'} in the link: only ${theirs === 1 ? 'its owner' : 'their owners'} can share ${theirs === 1 ? 'it' : 'them'}.`) : '',
+    closed ? h('p', { class: 'error' }, `Careful: ${count(closed)} not everyone may watch ${closed === 1 ? 'is' : 'are'} in the link too.`) : '',
+    field, state, h('label', {}, 'Works until (empty: until you turn it off)', ends), h('label', {}, 'Password', h('div', { class: 'row' }, password, h('button', { type: 'button', onclick: () => password.value ? save({ password: password.value }) : password.focus() }, 'Set'), off)),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'bad', onclick: () => attempt(async () => { await api('DELETE', path); close(); toast('The link is off.') }) }, 'Turn the link off'),
       h('button', { type: 'button', onclick: close }, 'Close'), h('button', { class: 'main' }, 'Copy link'))))
+  show()
 }
 
 function convertAgain(v) {
@@ -450,39 +794,50 @@ function convertAgain(v) {
 }
 
 function edit(v) {
-  const player = watching?.player, at = player?.currentTime || 0
+  const player = watching?.player.v && watching.player.video, at = player?.currentTime || 0
   dialog(h('form', { method: 'dialog', onsubmit: e => {
     e.preventDefault()
     const d = new FormData(e.target)
     attempt(async () => {
-      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), private: !!d.get('private') })
+      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), ...whoOf(d) })
       if (d.has('picture')) await api('POST', `/api/videos/${v.id}/picture`, { at })
       close()
     })
   } }, h('h2', {}, 'Edit video'), h('label', {}, 'Title', h('input', { type: 'text', name: 'title', value: v.title, maxlength: '200', required: true })),
     h('label', {}, 'Description', h('textarea', { name: 'description', rows: '5', maxlength: '5000' }, v.description)),
-    whoChoice('private', v.private),
+    whoChoice(v),
     player ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'picture' }), h('span', {}, `Use the picture at ${clock(at)} as its cover`, h('br'), h('span', { class: 'hint' }, 'To choose another, pause the video there first.'))) : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
 }
 
 // ---- which page is shown
-function render() {
-  const [, id] = location.hash.match(/^#\/v\/([a-z0-9]+)$/) || []
-  if (id && videos.has(id)) return watch(videos.get(id))
+export function render() {
+  const [, id, album, room, t] = location.hash.match(/^#\/v\/([a-z0-9]+)(?:\/a\/([a-z0-9]+))?(?:\/t\/([a-z0-9]+))?(?:\?t=(\d+))?$/) || []
+  if (id && videos.has(id)) return watch(videos.get(id), album, t === undefined ? undefined : Number(t), room)
   leave()
-  if (id) return $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'That video isn’t here any more'), h('a', { href: '#/' }, 'Back to all videos')))
+  if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
+  if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
+  if (location.hash === '#/shared') { history.replaceState(null, '', '#/'); if (!me.guest) more.takeShared().then(f => f.length ? choose(f) : toast('That didn’t come through. Try sharing it again.')) }
+  const [, a] = location.hash.match(/^#\/a\/([a-z0-9]+)$/) || []
+  if (a && albums.has(a)) return albumPage(albums.get(a))
+  if (id || a) return $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, `That ${id ? 'video' : 'album'} isn’t here any more`), h('a', { href: '#/' }, 'Back to all videos')))
   library(location.hash === '#/trash')
 }
 
 async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  videos.clear()
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''
+  videos.clear(); albums.clear(); places.clear(); rooms.clear()
+  for (const r of all.rooms || []) rooms.set(r.id, r)
+  more.setNews(all.news, all.quiet)
   for (const v of all.videos) videos.set(v.id, v)
+  for (const a of all.albums) albums.set(a.id, a)
+  for (const [id, p] of Object.entries(all.places || {})) places.set(id, p)
   const known = new Set([...uploads.values()].map(u => u.id))
   for (const u of all.uploads || []) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
-  $('upload').hidden = $('trashlink').hidden = me.guest
+  $('upload').hidden = $('more').hidden = $('bell').hidden = me.guest
+  if (!me.guest && 'serviceWorker' in navigator) navigator.serviceWorker.register('/worker.js').catch(() => {}) // only on https
   $('signin').hidden = !me.guest
   showWork(); render()
 }
@@ -490,14 +845,17 @@ async function load() {
 // signedOut: Homeport didn't say who this is, so the sign-in ended.
 function signedOut() {
   $('offline').hidden = true
-  $('upload').hidden = $('trashlink').hidden = $('work').hidden = true
-  leave()
+  $('upload').hidden = $('more').hidden = $('bell').hidden = $('work').hidden = true
+  leave(); shutMini()
   document.title = 'Reelhouse'
   $('view').replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'You need to be signed in'), h('p', { class: 'quiet' }, 'Reelhouse is for people with a Homeport account here.'),
     h('button', { class: 'main', onclick: signIn }, 'Sign in')))
 }
 
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
+
+// refresh shows what changed, but leaves a page with fields someone may be filling in alone.
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights'].includes(location.hash)) render() }
 
 function listen() {
   const es = new EventSource('/api/events')
@@ -507,7 +865,7 @@ function listen() {
     videos.set(v.id, v)
     if (was && was.status !== 'ready' && v.status === 'ready' && v.owner === me.name) toast(`“${v.title}” is ready to watch.`)
     showWork()
-    if (!watching || watching.id === v.id) render(); else showNext()
+    if (watching?.id === v.id) render(); else refresh()
   })
   es.addEventListener('progress', e => {
     const { id, progress } = JSON.parse(e.data), v = videos.get(id)
@@ -527,7 +885,12 @@ function listen() {
     const b = watching?.id === id && making(v) && watching.streamsBox.querySelector('.bar')
     if (b) { setBar(b, progress.percent); watching.streamsBox.querySelector('.doing').textContent = doingStreams(v) }
   })
-  es.addEventListener('gone', e => { videos.delete(JSON.parse(e.data).id); showWork(); render() })
+  es.addEventListener('gone', e => { const x = JSON.parse(e.data); if (x.room) { rooms.delete(x.room); return refresh() } if (x.album) albums.delete(x.album); else { videos.delete(x.id); if (mini?.id === x.id) shutMini() } showWork(); if (watching && !x.id) showNext(); else render() })
+  es.addEventListener('album', e => { const a = JSON.parse(e.data); albums.set(a.id, a); refresh() })
+  es.addEventListener('room', e => { const r = JSON.parse(e.data); rooms.set(r.id, r); if (!watching) refresh() })
+  es.addEventListener('news', e => more.addNews(JSON.parse(e.data)))
+  es.addEventListener('seen', more.newsSeen)
+  es.addEventListener('place', e => { const { id, place } = JSON.parse(e.data); if (place) places.set(id, place); else places.delete(id); if (mini?.id !== id) refresh() })
   es.onerror = async () => {
     const e = await api('GET', '/api/all').catch(e => e)
     if (e?.status === 401) { es.close(); return signedOut() }
@@ -537,21 +900,28 @@ function listen() {
 }
 
 $('signin').onclick = signIn
+$('bell').onclick = () => more.showNews()
+$('menu').onclick = e => { if (e.target.closest('a')) $('menu').hidePopover() }
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (/^#\//.test(e.data?.go)) location.hash = e.data.go }) // a notification was pressed
 $('upload').onclick = () => $('files').click()
 $('files').onchange = e => { choose(e.target.files); e.target.value = '' }
-$('search').oninput = () => { if (location.hash.startsWith('#/v/')) location.hash = '#/'; else render() }
-const moved = () => { showWork(); render(); scrollTo(0, 0) }
+$('search').oninput = () => { listenFor($('search').value.trim()); if (/^#\/[va]\//.test(location.hash)) location.hash = '#/'; else render() }
+const moved = () => { if (more.picking) more.pick(false); showWork(); render(); scrollTo(0, 0) }
 addEventListener('hashchange', moved)
-// A click on a video opens it during the click itself, not after it as following the link would: Safari only lets a video
-// start by itself then.
+// open shows a video during the click itself, not after it as following the link would: Safari only lets a video start by
+// itself then.
+function open(hash) {
+  if (hash !== location.hash) history.pushState(null, '', hash)
+  clicked = true
+  try { moved() } finally { clicked = false }
+}
 addEventListener('click', e => {
   const a = e.target.closest?.('a[href^="#/v/"]')
   if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
   e.preventDefault()
-  if (a.hash !== location.hash) history.pushState(null, '', a.hash)
-  clicked = true
-  try { moved() } finally { clicked = false }
+  open(a.hash)
 })
+addEventListener('pagehide', () => (watching || mini)?.player.told())
 addEventListener('beforeunload', e => { if ([...uploads.values()].some(u => u.state === 'sending' || u.state === 'waiting')) e.preventDefault() })
 let over = 0
 const hasFiles = e => !me.guest && e.dataTransfer?.types.includes('Files')

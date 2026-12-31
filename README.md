@@ -9,11 +9,26 @@ every device, and edit or delete it.
 - Playing adapts to the connection (HLS): after a video is ready, 1080p, 720p and 480p versions are made in the background,
   next to a copy at its own quality. The viewer can also choose one.
 - People edit and delete their own videos, admins everyone's. Deleted videos stay in the trash for 14 days.
-- Share makes a link that opens one video without an account, until it's turned off.
+- Share makes a link that opens a video or a whole album without an account, with an end date and a password if wanted, and
+  counts how often it's played.
+- Continue watching (on every device), albums, playing the next video by itself, comments and hearts.
+- Subtitles are written on the server with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), or come from an .srt or .vtt file; searching finds
+  what was said. The model (190 MB) is downloaded once, into the data folder. `REELHOUSE_SUBTITLES=off` leaves them out.
+- Trimming, with the whole video kept until it's deleted; pictures along the timeline; keyboard shortcuts (press ?); stats for nerds (right-click the video, or press I): codecs, quality, dropped frames, connection and buffer.
+- A video can be for chosen people only. Several videos can be chosen at once, for an album, who can watch, or the trash.
+- What's said can be read next to the video and searched in; chapters mark moments on the timeline.
+- Highlights: parts of several videos joined into a new one.
+- Watching together: the video plays at the same moment for everyone in it, with a small chat.
+- The video plays on in a corner while browsing, or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
+  gets an address that works for 12 hours, as it can't sign in.
+- Downloads in a smaller size, a warning for a file that's there already, a row with this day in earlier years, and a storage page.
+- News of new videos, comments and finished conversions, also as notifications when the page is closed (Web Push, encrypted; they go through the
+  browser's maker). It can be put on the home screen; on Android videos can then be sent to it from the share menu. These need https.
+- Admins can add many videos at once from the `import` folder in the data folder, each folder as an album.
 - When the app is public in Homeport, anyone can watch, except videos marked for people with an account. Everything else
   needs signing in.
 
-Go, plain JavaScript and ffmpeg; no database (each video's folder has a `video.json`). `web/hls/hls.js` is
+Go, plain JavaScript, ffmpeg and whisper.cpp; no database (each video's folder has a `video.json`; `albums.json` and `people.json` are next to them). `web/hls/hls.js` is
 [hls.js](https://github.com/video-dev/hls.js) 1.7.5 (light build, Apache 2.0), for browsers other than Apple's.
 
     REELHOUSE_DEV_USER=me:admins go run .   # try it on http://localhost:8080 (needs ffmpeg)

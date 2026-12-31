@@ -67,12 +67,17 @@ func (e *Events) Serve(w http.ResponseWriter, r *http.Request, p Person) {
 		delete(e.subs, c)
 		e.mu.Unlock()
 	}()
+	pour(w, r, c, "retry: 2000\nevent: hello\ndata: {}\n\n")
+}
+
+// pour sends first and then what comes in c, until the page goes away or c is closed.
+func pour(w http.ResponseWriter, r *http.Request, c chan []byte, first string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	out := http.NewResponseController(w)
-	fmt.Fprint(w, "retry: 2000\nevent: hello\ndata: {}\n\n")
+	fmt.Fprint(w, first)
 	_ = out.Flush()
 	beat := time.NewTicker(25 * time.Second)
 	defer beat.Stop()
