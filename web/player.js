@@ -58,7 +58,13 @@ export const shortcuts = [['Space or K', 'Play or pause'], ['← →', '5 second
 // full screen, picture in picture and AirPlay there.
 const ownControls = matchMedia('(hover: hover) and (pointer: fine)').matches
 
-const ownStream = video => navigator.vendor.startsWith('Apple') && video.canPlayType('application/vnd.apple.mpegurl')
+// iPhones and iPads stream with hls.js too: there, another quality is then more pieces for the same video. Their own
+// streaming needs another file for it, and a change in the middle could leave the whole device unable to play anything
+// until it was restarted.
+const handheld = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.vendor.startsWith('Apple') && navigator.maxTouchPoints > 1
+const inPieces = handheld && !!window.ManagedMediaSource
+const ownStream = video => !inPieces && navigator.vendor.startsWith('Apple') && video.canPlayType('application/vnd.apple.mpegurl')
+const failed = new Set() // videos that didn't play since one last did
 
 // playable asks the browser about a video: null when it doesn't play, else whether a chip does the work.
 export async function playable(video, o) {
@@ -128,7 +134,7 @@ export class Player {
     quality.replaceChildren(this.tv, this.nerds); quality.hidden = false
     this.marks?.()
     if (v.original && this.bad !== v.original.version) this.best(v, at, from); else this.usual(v, at, from)
-    if (opts.start && video.src) this.begin() // at once: Safari only allows it during the click
+    if (opts.start && (video.src || inPieces)) this.begin() // at once: Safari only allows it during the click
   }
 
   usual(v, at, from) {
@@ -148,7 +154,7 @@ export class Player {
     const { video, run } = this, { signal } = run, on = (e, f) => video.addEventListener(e, f, { signal })
     const where = () => `at ${video.currentTime.toFixed(1)} s, ready ${video.readyState}, network ${video.networkState}`
     on('loadedmetadata', () => this.step(`opened, ${video.videoWidth}×${video.videoHeight}`))
-    on('playing', () => this.step('plays ' + where()))
+    on('playing', () => { failed.clear(); this.step('plays ' + where()) })
     on('waiting', () => this.step('waits ' + where()))
     on('error', () => {
       const e = video.error
@@ -174,10 +180,12 @@ export class Player {
   trouble(why) {
     if (this.small || !this.v) return
     this.troubled = true
+    failed.add(this.v.id)
+    const restart = handheld && failed.size > 1 ? ' Other videos didn’t play either: restart this device, that has helped before.' : ''
     const q = this.v.streams?.status === 'ready' ? this.v.streams.qualities : [], ways = [q.length ? '' : null, q.at(-1)?.file, 'whole'].filter(x => x !== null && x !== undefined && !this.tried.has(x))
     const go = pick => { this.step(`asked for ${pick === undefined ? 'the same again' : pick || 'the streams'}`); this.again(pick, this.spot, true) }
     const steps = h('pre', { class: 'steps', hidden: true }, this.steps.join('\n'))
-    this.over.replaceChildren(h('p', { class: 'title' }, 'This video isn’t playing'), h('p', {}, why, ways.length ? '' : /iPhone|iPad/.test(navigator.userAgent) ? ' If other videos don’t play either, restart this device: that has helped before.' : ' Try it in another browser, or download it.'),
+    this.over.replaceChildren(h('p', { class: 'title' }, 'This video isn’t playing'), h('p', {}, why, restart || (ways.length ? '' : handheld ? ' If other videos don’t play either, restart this device: that has helped before.' : ' Try it in another browser, or download it.')),
       h('div', { class: 'row' }, h('button', { class: ways.length ? '' : 'main', onclick: () => go(this.opts.pick) }, 'Try again'), ways.length ? h('button', { class: 'main', onclick: () => go(ways[0]) }, 'Try another way') : '', h('button', { onclick: () => { steps.hidden = !steps.hidden } }, 'Details')), steps)
     this.over.hidden = false
     if (!this.told_) { this.told_ = true; this.opts.ontrouble?.({ what: why, steps: this.steps }) }
@@ -197,19 +205,18 @@ export class Player {
   // chip for it and the connection carries it easily; anything wrong with it, and the converted one plays.
   async best(v, at, from) {
     const { video, run } = this, { signal } = run, o = v.original, pick = this.opts.pick, url = `${at}/original.mp4?v=${o.version}`
-    const early = ownStream(video) && pick !== 'original' // Safari only starts by itself during the click, so not after asking around
+    const early = (inPieces || ownStream(video)) && pick !== 'original' // Safari only starts by itself during the click, so not after asking around
     if (early) this.usual(v, at, from)
     const can = await playable(video, o)
     if (signal.aborted) return
     if (can) this.better = h('option', { value: 'original' }, `Original: ${o.video.replace(/ .*/, '')} ${qualityName(o)}${o.hdr ? ' HDR' : ''} (${rate(o.bitrate)})`)
-    const use = can && (pick === 'original' || !pick && can.efficient && !this.small && Math.min(screen.width, screen.height) * devicePixelRatio >= 1000 && !matchMedia('(max-width: 700px)').matches && await quick(url, o.bitrate, signal))
+    const use = can && (pick === 'original' || !pick && !inPieces && can.efficient && !this.small && Math.min(screen.width, screen.height) * devicePixelRatio >= 1000 && !matchMedia('(max-width: 700px)').matches && await quick(url, o.bitrate, signal))
     if (signal.aborted) return
     if (!use) {
       if (!early) return this.usual(v, at, from)
       if (can) document.getElementById('quality')?.options[0]?.after(this.better)
       return
     }
-    this.hls?.destroy(); this.hls = null
     this.original = true; this.step('the original')
     const back = why => { if (signal.aborted) return; console.warn('Not the original quality:', why); this.step('not the original: ' + why); this.bad = o.version; this.again() }
     video.addEventListener('error', () => back(video.error?.message), { signal })
@@ -260,7 +267,6 @@ export class Player {
         over(h('p', {}, e.name === 'NotAllowedError' ? 'No TV was chosen.' : 'No TV was found. It has to be on the same network, and able to open this address.'), cancel)
       }
     } }, 'Choose a TV')
-    this.hls?.destroy(); this.hls = null
     this.away = true
     this.goTo(new URL(url, location.href).href)
     this.quality.replaceChildren(h('button', { type: 'button', onclick: () => this.again() }, 'Back to this device'), this.tv, this.nerds)
@@ -284,10 +290,12 @@ export class Player {
     // Changed again while the last one was loading: the element doesn't know the moment any more.
     const going = this.going = { at: this.going ? this.going.at : video.currentTime, on: this.going ? this.going.on : !video.paused, stop: new AbortController() }
     const signal = AbortSignal.any([run.signal, going.stop.signal])
+    this.hls?.destroy(); this.hls = null // only now: it takes the moment with it
     // What played is let go of first: a phone has few decoders, and may keep the old one's for a while.
     video.pause()
     video.removeAttribute('src')
     video.load()
+    video.disableRemotePlayback = false // hls.js turns it off; a file can go to a TV
     video.src = src
     const timer = late && setTimeout(() => { if (!signal.aborted) late() }, 15000)
     signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
@@ -299,8 +307,8 @@ export class Player {
     }, { once: true, signal })
   }
 
-  // stream plays the video in the quality the connection can carry, with a choice of quality below it. Apple's browsers
-  // do that themselves; the others need hls.js. If anything's wrong with it, the whole file is played, as before.
+  // stream plays the video in the quality the connection can carry, with a choice of quality below it. Safari on a
+  // Mac does that itself; the others need hls.js. If anything's wrong with it, the whole file is played, as before.
   async stream(v, at, from) {
     const { video, quality } = this, { signal } = this.run, s = v.streams, base = `${at}/hls/${s.version}/`
     const pick = s.qualities.some(q => q.file === this.opts.pick) ? this.opts.pick : ''
@@ -313,7 +321,6 @@ export class Player {
     const giveUp = why => {
       if (signal.aborted) return
       console.warn('Streaming stopped, playing the whole file:', why); this.step('no stream: ' + why + '; the whole file'); this.tried.add('whole')
-      this.hls?.destroy(); this.hls = null
       quality.replaceChildren(this.tv, this.nerds)
       this.goTo(this.whole())
     }
@@ -335,7 +342,7 @@ export class Player {
     }
     let Hls
     try { Hls = (await import('./hls/hls.js')).default } catch (e) { return giveUp(e) }
-    if (signal.aborted) return // another video was opened meanwhile
+    if (signal.aborted || this.away) return // another video was opened meanwhile, or this one went to a TV
     if (!Hls.isSupported()) return giveUp('not supported here')
     const hls = this.hls = new Hls({ enableWorker: false, capLevelToPlayerSize: true, startPosition: from || -1, maxBufferLength: 30, backBufferLength: 60 })
     let mended = 0
