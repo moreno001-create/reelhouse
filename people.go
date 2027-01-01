@@ -21,6 +21,8 @@ type Member struct {
 	News    []News   `json:"news,omitempty"`  // the last first
 	Quiet   []string `json:"quiet,omitempty"` // the kinds of news they don't want
 	Devices []Device `json:"devices,omitempty"`
+
+	OBS *OBS `json:"obs,omitempty"`
 }
 
 // Place is how far someone is in a video.

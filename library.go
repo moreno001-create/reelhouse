@@ -31,49 +31,51 @@ const (
 // Video is one video: its folder (videos/<id>) holds video.json, source (what was uploaded), video.mp4 (what plays),
 // picture.jpg, and hls (the same in several qualities).
 type Video struct {
-	ID          string     `json:"id"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Owner       string     `json:"owner"`
-	OwnerName   string     `json:"ownerName"`
-	File        string     `json:"file"` // what it was called when it was uploaded
-	Added       time.Time  `json:"added"`
-	Recorded    *time.Time `json:"recorded,omitempty"`
-	Status      string     `json:"status"`
-	Error       string     `json:"error,omitempty"`
-	MaxShort    int        `json:"maxShort"`          // 1080 for "at most 1080p", 0 to keep its size
-	Private     bool       `json:"private"`           // only for people with an account, also when the site is open to anyone
-	Only        []string   `json:"only,omitempty"`    // only for these people (and its owner and admins), empty for everyone
-	Kids        bool       `json:"kids,omitempty"`    // an admin said it's for kids too
-	Hidden      bool       `json:"hidden,omitempty"`  // in the hidden section: see hidden.go
-	Share       *Share     `json:"share,omitempty"`   // the link that opens it without an account
-	Trim        *Trim      `json:"trim,omitempty"`    // the part to keep
-	Trimmed     *Trim      `json:"trimmed,omitempty"` // the part that Result is
-	Made        string     `json:"made,omitempty"`    // changes when Result does
-	Preview     *Preview   `json:"preview,omitempty"`
-	Subs        *Subs      `json:"subs,omitempty"`
-	Chapters    []Chapter  `json:"chapters,omitempty"`
-	Show        *Episode   `json:"show,omitempty"`    // where it is in a series, if someone said so
-	Episode     *Episode   `json:"episode,omitempty"` // the same, or as its name says: only in what's sent
-	Intro       *Intro     `json:"intro,omitempty"`
-	Heard       string     `json:"heard,omitempty"`    // the result its opening was looked for in
-	Clips       []Clip     `json:"clips,omitempty"`    // highlights: the parts of other videos it's made from
-	Print       string     `json:"print,omitempty"`    // tells whether a file is the one this was made from
-	Comments    []Comment  `json:"comments,omitempty"` // never changed in place: copies share them
-	Hearts      []string   `json:"hearts,omitempty"`   // who likes it
-	One         bool       `json:"one,omitempty"`      // only one size: no smaller copies for streaming
-	KeepSource  bool       `json:"keepSource"`         // keep the uploaded file after converting
-	HasSource   bool       `json:"hasSource"`          // the uploaded file is still there
-	Picture     int        `json:"picture"`            // 0 without one; changes when the picture does
-	OwnPicture  bool       `json:"ownPicture"`         // someone chose the picture
-	Source      *Info      `json:"source"`             // the uploaded file
-	Result      *Info      `json:"result"`             // the one that plays
-	Plan        *Plan      `json:"plan"`               // what is (or was) done to it
-	Took        float64    `json:"took"`               // seconds of converting
-	Streams     *Streams   `json:"streams"`            // the same in several qualities
-	Deleted     *time.Time `json:"deleted"`            // in the trash since then
-	Progress    *Progress  `json:"progress"`           // while converting
-	Place       int        `json:"place"`              // in the queue, from 1
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	Description  string     `json:"description"`
+	Owner        string     `json:"owner"`
+	OwnerName    string     `json:"ownerName"`
+	File         string     `json:"file"` // what it was called when it was uploaded
+	Added        time.Time  `json:"added"`
+	Recorded     *time.Time `json:"recorded,omitempty"`
+	Status       string     `json:"status"`
+	Error        string     `json:"error,omitempty"`
+	MaxShort     int        `json:"maxShort"`          // 1080 for "at most 1080p", 0 to keep its size
+	Private      bool       `json:"private"`           // only for people with an account, also when the site is open to anyone
+	Only         []string   `json:"only,omitempty"`    // only for these people (and its owner and admins), empty for everyone
+	Kids         bool       `json:"kids,omitempty"`    // an admin said it's for kids too
+	Hidden       bool       `json:"hidden,omitempty"`  // in the hidden section: see hidden.go
+	Share        *Share     `json:"share,omitempty"`   // the link that opens it without an account
+	Trim         *Trim      `json:"trim,omitempty"`    // the part to keep
+	Trimmed      *Trim      `json:"trimmed,omitempty"` // the part that Result is
+	Made         string     `json:"made,omitempty"`    // changes when Result does
+	Preview      *Preview   `json:"preview,omitempty"`
+	Subs         *Subs      `json:"subs,omitempty"`
+	Chapters     []Chapter  `json:"chapters,omitempty"`
+	Show         *Episode   `json:"show,omitempty"`    // where it is in a series, if someone said so
+	Episode      *Episode   `json:"episode,omitempty"` // the same, or as its name says: only in what's sent
+	Intro        *Intro     `json:"intro,omitempty"`
+	Heard        string     `json:"heard,omitempty"`        // the result its opening was looked for in
+	Clips        []Clip     `json:"clips,omitempty"`        // highlights: the parts of other videos it's made from
+	Print        string     `json:"print,omitempty"`        // tells whether a file is the one this was made from
+	Comments     []Comment  `json:"comments,omitempty"`     // never changed in place: copies share them
+	Hearts       []string   `json:"hearts,omitempty"`       // who likes it
+	One          bool       `json:"one,omitempty"`          // only one size: no smaller copies for streaming
+	KeepSource   bool       `json:"keepSource"`             // keep the uploaded file after converting
+	HasSource    bool       `json:"hasSource"`              // the uploaded file is still there
+	KeepOriginal bool       `json:"keepOriginal,omitempty"` // when it's HEVC or AV1, keep that as a quality
+	Original     *Original  `json:"original,omitempty"`
+	Picture      int        `json:"picture"`    // 0 without one; changes when the picture does
+	OwnPicture   bool       `json:"ownPicture"` // someone chose the picture
+	Source       *Info      `json:"source"`     // the uploaded file
+	Result       *Info      `json:"result"`     // the one that plays
+	Plan         *Plan      `json:"plan"`       // what is (or was) done to it
+	Took         float64    `json:"took"`       // seconds of converting
+	Streams      *Streams   `json:"streams"`    // the same in several qualities
+	Deleted      *time.Time `json:"deleted"`    // in the trash since then
+	Progress     *Progress  `json:"progress"`   // while converting
+	Place        int        `json:"place"`      // in the queue, from 1
 }
 
 // Trim is a part of the uploaded video, in seconds.
@@ -121,11 +123,12 @@ type Library struct {
 	spokenMu  sync.Mutex
 	spoken    map[string]spoken // the subtitles' words, for searching
 
-	rooms   map[string]*room
-	tv      map[string]tvPass
-	lives   map[string]*Live
-	ended   map[string]*Live // for a moment, for who is still watching the end
-	smallMu sync.Mutex       // one smaller file is made at a time
+	rooms      map[string]*room
+	tv         map[string]tvPass
+	lives      map[string]*Live
+	obsAddress string           // where OBS sends to, empty when it can't
+	ended      map[string]*Live // for a moment, for who is still watching the end
+	smallMu    sync.Mutex       // one smaller file is made at a time
 
 	pushKey    *ecdsa.PrivateKey
 	fresh      []string // new videos nobody was told about yet
@@ -426,7 +429,8 @@ func (l *Library) convert(ctx context.Context, id string) {
 	}
 	l.stopping[id] = stop
 	v.Status, v.Progress = Converting, &Progress{}
-	maxShort, name, ownPicture, trim := v.MaxShort, v.File, v.OwnPicture, v.Trim
+	maxShort, name, ownPicture, trim, keep := v.MaxShort, v.File, v.OwnPicture, v.Trim, v.KeepOriginal
+	var original *Original
 	var clips []Clip
 	if !v.HasSource {
 		clips = v.Clips
@@ -483,6 +487,11 @@ func (l *Library) convert(ctx context.Context, id string) {
 		if !ownPicture {
 			pictured = picture(job, result, part, l.path(id, "picture.jpg"), min(3, result.Duration/10)) == nil
 		}
+		if clips == nil && keep && worthKeeping(in, plan, maxShort, trim) {
+			if original = l.makeOriginal(job, id, in, plan, src); job.Err() != nil {
+				return job.Err()
+			}
+		}
 		return os.Rename(part, l.path(id, "video.mp4"))
 	}()
 	if err != nil {
@@ -511,6 +520,9 @@ func (l *Library) convert(ctx context.Context, id string) {
 		l.notify(v, "ready", "", "“"+v.Title+"” couldn't be converted", "#/v/"+id, []string{v.Owner})
 	default:
 		v.Status, v.Error, v.Result, v.Plan, v.Source, v.Took = Ready, "", result, plan, in, time.Since(began).Seconds()
+		if v.Original = original; original == nil {
+			_ = os.Remove(l.path(id, "original.mp4"))
+		}
 		l.stopExtra(id)
 		l.remade(v, trim)
 		if pictured {

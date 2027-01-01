@@ -23,11 +23,12 @@ import (
 // ---- what takes the space
 
 type spaceOf struct {
-	ID      string `json:"id"`
-	Plays   int64  `json:"plays"`   // video.mp4
-	Source  int64  `json:"source"`  // the uploaded file
-	Streams int64  `json:"streams"` // the other qualities
-	Rest    int64  `json:"rest"`    // pictures, subtitles, what's being made
+	ID       string `json:"id"`
+	Plays    int64  `json:"plays"`   // video.mp4
+	Source   int64  `json:"source"`  // the uploaded file
+	Streams  int64  `json:"streams"` // the other qualities
+	Original int64  `json:"original"`
+	Rest     int64  `json:"rest"` // pictures, subtitles, what's being made
 }
 
 func dirSize(dir string) (n int64) {
@@ -57,8 +58,8 @@ func (s *Server) space(w http.ResponseWriter, _ *http.Request, p Person) error {
 			}
 			return fi.Size()
 		}
-		x.Plays, x.Source, x.Streams = size("video.mp4"), size("source"), dirSize(l.path(v.ID, "hls"))
-		x.Rest = max(0, dirSize(filepath.Join(l.dir, "videos", v.ID))-x.Plays-x.Source-x.Streams)
+		x.Plays, x.Source, x.Streams, x.Original = size("video.mp4"), size("source"), dirSize(l.path(v.ID, "hls")), size("original.mp4")
+		x.Rest = max(0, dirSize(filepath.Join(l.dir, "videos", v.ID))-x.Plays-x.Source-x.Streams-x.Original)
 		out = append(out, x)
 	}
 	all := map[string]any{"videos": out, "free": freeSpace(l.dir), "total": totalSpace(l.dir), "kept": l.minFree}

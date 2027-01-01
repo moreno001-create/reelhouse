@@ -112,7 +112,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 		}
 		name := path.Base(f.Path)
 		v := &Video{ID: newID(), Title: clip(titleFrom(name), 200), Owner: p.Name, OwnerName: p.Shown, File: name, Added: time.Now(), Status: Checking,
-			MaxShort: in.MaxShort, One: one, KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden, HasSource: true}
+			MaxShort: in.MaxShort, One: one, KeepSource: in.KeepSource, KeepOriginal: in.KeepOriginal, Private: in.Private, Hidden: in.Hidden, HasSource: true}
 		if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 			return err
 		}

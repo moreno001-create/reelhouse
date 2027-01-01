@@ -1,5 +1,5 @@
 // Reelhouse's page. Everything shown comes from /api/all, then from the live events.
-import { h, rate, clock, qualityName, languageName, Player, autoNext, shortcuts } from './player.js'
+import { h, rate, clock, qualityName, languageName, Player, autoNext, corner, shortcuts } from './player.js'
 import { Together } from './together.js'
 import * as more from './more.js'
 import * as groups from './groups.js'
@@ -10,7 +10,7 @@ export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 export const albums = new Map()   // id -> album
 export const places = new Map()   // video id -> how far this person is: {at, of, done, when}
-export let people = [], hid = null, kids = [], one = false // who can be chosen; what's known of the hidden section; who's a child (for admins); whether new videos get one size only
+export let people = [], hid = null, kids = [], one = false, obs = false // who can be chosen; what's known of the hidden section; who's a child (for admins); whether new videos get one size only
 let canWrite = false, canTranslate = [] // whether the server can write subtitles, and in which other languages
 export let me = {}, watching = null, pushKey = ''
 let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
@@ -166,13 +166,13 @@ export function choose(files) {
     const d = new FormData(e.target)
     let audience
     try { audience = { ...whoOf(d), hidden: d.has('hidden') } } catch (x) { e.preventDefault(); return toast(x.message) }
-    localStorage.maxShort = d.get('max')
+    localStorage.maxShort = d.get('max'); localStorage.original = d.has('original') ? '1' : '0'
     fresh.forEach((f, i) => skip[i] || uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
-      maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), album: d.get('album') || '', ...audience, state: 'waiting' }))
+      maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), album: d.get('album') || '', ...audience, state: 'waiting' }))
     showWork(); pump()
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
     h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))),
-    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')), copiesChoice(),
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')), copiesChoice(), originalChoice(),
     hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: secret }), 'Put it in the hidden section') : '', whoChoice(), secret ? '' : albumChoice(),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
@@ -196,7 +196,7 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, one: u.one, keepSource: u.keepSource, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
+      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, one: u.one, keepSource: u.keepSource, keepOriginal: u.keepOriginal, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -437,7 +437,7 @@ function leave() {
   watching = null
   leaveRoom(w)
   const { player } = w, { video } = player
-  if (!player.v || video.paused || video.ended || player.away || !videos.has(w.id)) return player.close()
+  if (!corner.on || !player.v || video.paused || video.ended || player.away || !videos.has(w.id)) return player.close()
   // It plays on in the corner, in the same element.
   mini = w
   player.small = true
@@ -502,6 +502,7 @@ function showNext() {
   w.next.hidden = !shown.length
   w.next.replaceChildren(a ? h('h2', {}, h('a', { href: '#/a/' + a.id }, a.title)) : series ? h('h2', {}, h('a', { href: `#/series/${encodeURIComponent(series[0].episode.key)}${series[0].hidden ? '/hidden' : ''}` }, series[0].episode.series)) : h('h2', {}, 'More videos'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: autoNext.on, onchange: e => { autoNext.on = e.target.checked } }), 'Play the next one by itself'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: corner.on, onchange: e => { corner.on = e.target.checked } }), 'Keep playing in the corner'),
     ...shown.map(v => h('article', { class: v.id === w.id ? 'here' : '' }, shot(v, link(v, a)), h('div', {}, h('h3', {}, h('a', { href: link(v, a), 'aria-current': v.id === w.id ? 'true' : undefined }, v.title)),
       h('p', {}, series ? groups.code(v.episode) : [v.ownerName, ago(v.added)].filter(Boolean).join(' · ')), marks(v) ? h('p', {}, marks(v)) : ''))))
 }
@@ -571,10 +572,10 @@ function watch(v, album, t, room) {
   w.about.textContent = v.description
   w.about.hidden = !v.description
 
-  const again = mine(v) && v.hasSource && !v.deleted && (v.status === 'failed' || v.status === 'ready')
+  const again = mine(v) && (v.hasSource || v.original) && !v.deleted && (v.status === 'failed' || v.status === 'ready')
   w.state.hidden = !(busy(v) || (v.error && !v.deleted))
   w.state.replaceChildren(...(busy(v) ? [h('h2', {}, codecs(v) || 'Checking the file'), h('p', { class: 'quiet doing' }, doing(v)), bar('Conversion')] :
-    [h('p', { class: 'error' }, v.error), (again || v.clips && !v.hasSource && mine(v)) && v.status === 'failed' ? h('div', { class: 'buttons' }, h('button', { onclick: () => v.hasSource ? convertAgain(v) : attempt(() => api('POST', `/api/videos/${v.id}/convert`)) }, 'Try again')) : '']))
+    [h('p', { class: 'error' }, v.error), (again || v.clips && !v.hasSource && mine(v)) && v.status === 'failed' ? h('div', { class: 'buttons' }, h('button', { onclick: () => v.hasSource || v.original ? convertAgain(v) : attempt(() => api('POST', `/api/videos/${v.id}/convert`)) }, 'Try again')) : '']))
   if (busy(v)) setBar(w.state.querySelector('.bar'), v.progress?.percent || 0)
 
   talk(w, v)
@@ -746,12 +747,12 @@ async function fromFolder() {
     attempt(async () => {
       const files = d.getAll('f')
       if (!files.length) throw new Error('Choose at least one video.')
-      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
+      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
       close(); toast(`${count(r.added)} added. They’re converted one after another.`)
     })
   } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, ready.map(f => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !f.twin }), h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), f.twin ? ` · here already: “${f.twin}”` : ''))))),
     foldered ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'albums', checked: true }), 'Make an album of each folder') : '',
-    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), copiesChoice(), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
+    h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), copiesChoice(), originalChoice(), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), 'Keep the original files too'),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Add them'))))
 }
@@ -766,6 +767,9 @@ function facts(v, again) {
     h('div', { class: 'tablebox' }, h('table', {}, h('thead', {}, h('tr', {}, h('td'), h('th', { scope: 'col' }, 'Uploaded'), h('th', { scope: 'col' }, r ? 'Plays as' : 'Converts to'))),
       h('tbody', {}, rows.map(([name, f, planned]) => { const a = f(s), b = r ? f(r) : planned ? planned() : '–'; return h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, a), h('td', { class: r && a !== b ? 'changed' : '' }, b)) })))),
     v.trimmed ? h('p', { class: 'quiet' }, `It’s trimmed: ${clock(v.trimmed.from)} to ${clock(v.trimmed.to)} of the whole video is kept.`) : '',
+    v.original ? h('p', { class: 'quiet' }, `The original quality is kept too: ${v.original.video}${v.original.hdr ? ', ' + v.original.hdr : ''}, ${v.original.width} × ${v.original.height}, ${size(v.original.size)}. Devices that play it get that one.`) : '',
+    v.original && mine(v) && !v.deleted ? h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/original.mp4?download` }, `Download the original quality (${size(v.original.size)})`), again && !v.hasSource ? h('button', { onclick: () => convertAgain(v) }, 'Convert again…') : '',
+      v.status === 'ready' ? h('button', { class: 'bad', onclick: () => confirmThen('Delete the original quality?', `This frees ${size(v.original.size)}. The converted video stays and plays everywhere. This can’t be undone.`, 'Delete it', () => attempt(() => api('DELETE', `/api/videos/${v.id}/original`))) }, 'Delete the original quality') : '') : '',
     mine(v) && v.hasSource && !v.deleted ? h('div', { class: 'buttons' }, h('a', { class: 'button', href: `/media/${v.id}/source` }, `Download the ${v.trimmed ? 'whole video' : 'uploaded file'} (${size(s.size)})`),
       again ? h('button', { onclick: () => convertAgain(v) }, 'Convert again…') : '',
       v.status === 'ready' ? h('button', { class: 'bad', onclick: () => confirmThen(v.trimmed ? 'Delete the whole video?' : 'Delete the uploaded file?', `This frees ${size(s.size)}. ${v.trimmed ? 'The trimmed video stays, but the parts that were cut off are gone' : 'The converted video stays, but it can’t be converted again'}. This can’t be undone.`, v.trimmed ? 'Delete the whole video' : 'Delete the uploaded file',
@@ -810,9 +814,11 @@ async function share(kind, x) {
   show()
 }
 
+const other = v => /HEVC|AV1/.test(v.source?.video || '')
+const originalChoice = () => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'original', checked: localStorage.original !== '0' }), h('span', {}, 'Keep the original quality of HEVC and AV1', h('br'), h('span', { class: 'hint' }, 'Most 4K phone videos are HEVC. Devices that play it get the original, with HDR; others get the converted one. It takes up to twice the room. Not when a smaller size is chosen.')))
 function convertAgain(v) {
-  dialog(h('form', { method: 'dialog', onsubmit: e => { const n = Number(new FormData(e.target).get('max')); attempt(() => api('POST', `/api/videos/${v.id}/convert`, { maxShort: n })) } },
-    h('h2', {}, 'Convert again'), h('label', {}, 'Picture size', sizeChoice('max', v.maxShort)), v.result ? h('p', { class: 'quiet' }, 'The video can still be watched meanwhile.') : '',
+  dialog(h('form', { method: 'dialog', onsubmit: e => { const d = new FormData(e.target); attempt(() => api('POST', `/api/videos/${v.id}/convert`, { maxShort: Number(d.get('max')), ...(other(v) ? { keepOriginal: d.has('original') } : {}) })) } },
+    h('h2', {}, 'Convert again'), h('label', {}, 'Picture size', sizeChoice('max', v.maxShort)), other(v) ? originalChoice() : '', v.result ? h('p', { class: 'quiet' }, 'The video can still be watched meanwhile.') : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Convert'))))
 }
 
@@ -869,7 +875,7 @@ let wasHidden = false
 export async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; one = !!all.one; canTranslate = all.translate || []
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; one = !!all.one; obs = !!all.obs; canTranslate = all.translate || []
   videos.clear(); albums.clear(); places.clear(); rooms.clear(); lives.clear()
   for (const x of all.lives || []) lives.set(x.id, x)
   for (const r of all.rooms || []) rooms.set(r.id, r)
@@ -905,6 +911,9 @@ const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURICo
 function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/kids', '#/golive'].includes(location.hash)) render() }
 
 let es
+// A browser may keep a page that's left for a while, and its line with it: over plain http there are only six.
+addEventListener('pagehide', () => es?.close())
+addEventListener('pageshow', e => { if (e.persisted) listen() })
 export function listen() {
   es?.close()
   es = new EventSource('/api/events')

@@ -27,8 +27,14 @@ every device, and edit or delete it.
 - Highlights: parts of several videos joined into a new one.
 - Going live from a browser with a camera or the screen, with or without a recording, which becomes an ordinary video. Others see it about ten
   seconds later. It needs https. A stream ends when nothing came in for 90 seconds; at most three are on at once.
+- The original quality of HEVC and AV1 videos, HDR included, next to the converted one: devices with a chip for it get that by themselves when the
+  connection is fast enough, and the others get H.264. Chosen when adding a video.
+- Going live with OBS, up to 4K: `REELHOUSE_OBS_ADDR=:1935` opens a port for it (RTMP), and `REELHOUSE_OBS_SHOWN` is the address people see, such as
+  `rtmp://SERVER:1935/live`. Each person makes a key on the Go live page. The picture is passed on as it is; above 1080p, and for
+  HEVC and AV1, H.264 in 1080p is made next to it. RTMP isn't
+  encrypted: keep the port on the home network.
 - Watching together: the video plays at the same moment for everyone in it, with a small chat.
-- The video plays on in a corner while browsing, or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
+- The video plays on in a corner while browsing (each device can turn that off), or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
   gets an address that works for 12 hours, as it can't sign in.
 - Smaller copies for slow connections are optional: an admin chooses for the site (Storage), whoever adds a video for that one.
 - Downloads in a smaller size, a warning for a file that's there already, a row with this day in earlier years, and a storage page.

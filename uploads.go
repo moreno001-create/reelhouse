@@ -17,22 +17,23 @@ import (
 // Upload is a file on its way in. It comes in pieces, each added at the end, so it can go on after the connection was
 // lost, the page was closed, or this program was restarted. The video gets the upload's id.
 type Upload struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	Modified   int64     `json:"modified"` // with the name and size, tells whether a chosen file is this one
-	Title      string    `json:"title"`
-	MaxShort   int       `json:"maxShort"`
-	One        bool      `json:"one"` // no smaller copies for streaming
-	KeepSource bool      `json:"keepSource"`
-	Private    bool      `json:"private"`
-	Only       []string  `json:"only,omitempty"`
-	Hidden     bool      `json:"hidden,omitempty"`
-	Album      string    `json:"album,omitempty"` // put it in this one when it's in
-	Owner      string    `json:"owner"`
-	OwnerName  string    `json:"ownerName"`
-	Started    time.Time `json:"started"`
-	Got        int64     `json:"got"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Size         int64     `json:"size"`
+	Modified     int64     `json:"modified"` // with the name and size, tells whether a chosen file is this one
+	Title        string    `json:"title"`
+	MaxShort     int       `json:"maxShort"`
+	One          bool      `json:"one"` // no smaller copies for streaming
+	KeepSource   bool      `json:"keepSource"`
+	KeepOriginal bool      `json:"keepOriginal"`
+	Private      bool      `json:"private"`
+	Only         []string  `json:"only,omitempty"`
+	Hidden       bool      `json:"hidden,omitempty"`
+	Album        string    `json:"album,omitempty"` // put it in this one when it's in
+	Owner        string    `json:"owner"`
+	OwnerName    string    `json:"ownerName"`
+	Started      time.Time `json:"started"`
+	Got          int64     `json:"got"`
 
 	busy sync.Mutex // one piece at a time
 	gone bool
@@ -111,7 +112,7 @@ func (l *Library) UploadsOf(p Person) []*Upload {
 	out := []*Upload{}
 	for _, u := range l.uploads {
 		if u.Owner == p.Name && (!u.Hidden || p.Open) {
-			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, Album: u.Album,
+			c := &Upload{ID: u.ID, Name: u.Name, Size: u.Size, Modified: u.Modified, Title: u.Title, MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, KeepOriginal: u.KeepOriginal, Private: u.Private, Only: u.Only, Hidden: u.Hidden, Album: u.Album,
 				Owner: u.Owner, OwnerName: u.OwnerName, Started: u.Started, Got: u.Got}
 			out = append(out, c)
 		}
@@ -161,7 +162,7 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 	u.gone = true
 	delete(l.uploads, u.ID)
 	l.add(&Video{ID: u.ID, Print: fingerprint(l.path(u.ID, "source")), Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
-		MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, Private: u.Private, Only: u.Only, Hidden: u.Hidden, HasSource: true})
+		MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, KeepOriginal: u.KeepOriginal, Private: u.Private, Only: u.Only, Hidden: u.Hidden, HasSource: true})
 	if a := l.albums[u.Album]; a != nil && (a.Open || a.Owner == u.Owner || u.admin) {
 		l.addTo(a, u.ID)
 		l.saveAlbums()

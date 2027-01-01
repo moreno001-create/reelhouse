@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,6 +30,14 @@ func env(name string, or int) int {
 
 func main() {
 	log.SetFlags(log.LstdFlags)
+	if len(os.Args) == 4 && os.Args[1] == "relay" {
+		ln, err := net.Listen("tcp", os.Args[2])
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("Passing %s on to %s", ln.Addr(), os.Args[3])
+		log.Fatal(relay(ln, os.Args[3]))
+	}
 	if !findFilters() {
 		log.Print("ffmpeg has no zscale filter: HDR videos will look paler")
 	}
@@ -44,6 +53,14 @@ func main() {
 	lib.autoSubs = os.Getenv("REELHOUSE_SUBTITLES") != "off"
 	lib.ai = newTranslator(os.Getenv("REELHOUSE_AI_URL"), os.Getenv("REELHOUSE_AI_MODEL"))
 	lib.helper = newHelper(os.Getenv("REELHOUSE_HELPER_URL"), os.Getenv("REELHOUSE_HELPER_KEY"))
+	if addr := os.Getenv("REELHOUSE_OBS_ADDR"); addr != "" {
+		if ln, err := net.Listen("tcp", addr); err != nil {
+			log.Printf("OBS can't be taken in: %v", err)
+		} else {
+			lib.obsAddress = cmp.Or(os.Getenv("REELHOUSE_OBS_SHOWN"), "rtmp://"+ln.Addr().String()+"/live")
+			go lib.ServeRTMP(ln)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan struct{})

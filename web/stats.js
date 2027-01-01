@@ -61,9 +61,9 @@ export class Stats {
     const s = v.streams?.status === 'ready' ? v.streams : null, r = v.result || {}
     // The quality that's shown, by its size: hls.js may already have another one ready.
     const shown = q => q.width === video.videoWidth && q.height === video.videoHeight
-    const level = hls && (hls.levels.find(shown) || hls.levels[hls.currentLevel]), streaming = !!hls || /\/hls\//.test(video.currentSrc)
+    const level = hls && (hls.levels.find(shown) || hls.levels[hls.currentLevel]), original = this.player.original && v.original, streaming = !!hls || /\/hls\//.test(video.currentSrc)
     const seen = video.getVideoPlaybackQuality?.()
-    const best = s?.qualities.length && streaming ? s.qualities.reduce((a, b) => b.width * b.height > a.width * a.height ? b : a) : r
+    const best = s?.qualities.length && streaming ? s.qualities.reduce((a, b) => b.width * b.height > a.width * a.height ? b : a) : original || r
     let ahead = 0
     for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= video.currentTime + 0.1 && video.buffered.end(i) > video.currentTime) ahead = video.buffered.end(i) - video.currentTime
     const now = s && streaming && s.qualities.find(q => level ? level.url[0].endsWith('/' + q.file) : shown(q))
@@ -72,9 +72,9 @@ export class Stats {
     this.say('Player', `${video.clientWidth}×${video.clientHeight}` + (devicePixelRatio !== 1 ? ` (×${Number(devicePixelRatio.toFixed(2))} pixels)` : ''))
     this.say('Frames', seen ? `${seen.droppedVideoFrames} dropped of ${seen.totalVideoFrames}` : '')
     this.say('Now / best', [size(video.videoWidth, video.videoHeight, level?.frameRate || r.fps), size(best.width, best.height, r.fps)].filter(Boolean).join(' / '))
-    this.say('Playing', !streaming ? 'The whole file (MP4)' : hls ? 'Streaming (HLS, hls.js)' : 'Streaming (HLS, by the browser)')
-    this.say('Codecs', level?.videoCodec ? [codec(level.videoCodec), r.audio && codec(level.audioCodec)].filter(Boolean).join(' / ') : [[r.video, r.profile].filter(Boolean).join(' '), r.audio].filter(Boolean).join(' / '))
-    this.say('Bitrate', now?.bitrate ? rate(now.bitrate) : !streaming && r.bitrate ? rate(r.bitrate) : '')
+    this.say('Playing', original ? 'The original quality (MP4)' : !streaming ? 'The whole file (MP4)' : hls ? 'Streaming (HLS, hls.js)' : 'Streaming (HLS, by the browser)')
+    this.say('Codecs', level?.videoCodec ? [codec(level.videoCodec), r.audio && codec(level.audioCodec)].filter(Boolean).join(' / ') : original ? [`${original.video} (${original.type.match(/"(.*)"/)?.[1]})`, original.hdr, r.audio].filter(Boolean).join(' / ') : [[r.video, r.profile].filter(Boolean).join(' '), r.audio].filter(Boolean).join(' / '))
+    this.say('Bitrate', now?.bitrate ? rate(now.bitrate) : !streaming && (original || r).bitrate ? rate((original || r).bitrate) : '')
     this.say('Volume', !r.audio ? 'No sound' : video.muted ? 'Muted' : Math.round(video.volume * 100) + '%')
     this.say('Speed', video.playbackRate !== 1 ? video.playbackRate + '×' : '')
     const fast = hls?.bandwidthEstimate

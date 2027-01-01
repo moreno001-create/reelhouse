@@ -27,6 +27,8 @@ const store = { // a private window may refuse it
   get: k => { try { return localStorage.getItem(k) } catch { return null } },
   set: (k, v) => { try { localStorage.setItem(k, v) } catch { /* then it isn't kept */ } },
 }
+// corner is whether a video that's playing goes on in the corner when its page is left.
+export const corner = { get on() { return store.get('corner') !== '0' }, set on(v) { store.set('corner', v ? '1' : '0') } }
 export const autoNext = { get on() { return store.get('next') !== '0' }, set on(v) { store.set('next', v ? '1' : '0') } }
 
 function icon(fill, line) {
@@ -55,6 +57,29 @@ export const shortcuts = [['Space or K', 'Play or pause'], ['← →', '5 second
 // Computers get controls of our own, with pictures along the timeline. Phones and tablets keep theirs, which know about
 // full screen, picture in picture and AirPlay there.
 const ownControls = matchMedia('(hover: hover) and (pointer: fine)').matches
+
+const ownStream = video => navigator.vendor.startsWith('Apple') && video.canPlayType('application/vnd.apple.mpegurl')
+
+// playable asks the browser about a video: null when it doesn't play, else whether a chip does the work.
+export async function playable(video, o) {
+  if (!video.canPlayType(o.type)) return null
+  try {
+    const x = await navigator.mediaCapabilities.decodingInfo({ type: 'file', video: { contentType: o.type, width: o.width, height: o.height, bitrate: o.bitrate || 1e7, framerate: o.fps || 30 } })
+    return x.supported ? { efficient: x.smooth && x.powerEfficient } : null
+  } catch { return { efficient: false } }
+}
+
+// quick measures whether the connection carries twice what a video needs, with the start of its file.
+async function quick(url, need, signal) {
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), 1500), n = 2 << 20
+  signal.addEventListener('abort', () => stop.abort(), { once: true })
+  try {
+    const r = await fetch(url, { headers: { Range: `bytes=0-${n - 1}` }, cache: 'no-store', signal: stop.signal })
+    if (!r.ok) return false
+    const began = performance.now(), got = (await r.arrayBuffer()).byteLength
+    return got * 8000 / Math.max(1, performance.now() - began) > need * 2
+  } catch { return false } finally { clearTimeout(late) }
+}
 
 // Player plays videos in screen, one after another in the same element: it stays full screen, and Safari lets the next
 // one start by itself. quality is where the choice of quality goes.
@@ -99,14 +124,57 @@ export class Player {
     this.stats.fresh()
     quality.replaceChildren(this.tv, this.nerds); quality.hidden = false
     this.marks?.()
-    if (v.streams?.status === 'ready') this.stream(v, at, from); else video.src = this.whole()
+    if (v.original && this.bad !== v.original.version) this.best(v, at, from); else this.usual(v, at, from)
     if (opts.start && video.src) this.begin() // at once: Safari only allows it during the click
+  }
+
+  usual(v, at, from) {
+    if (v.streams?.status === 'ready') return this.stream(v, at, from)
+    this.video.src = this.whole()
+    if (this.better) this.choose([h('option', { value: 'whole' }, `${qualityName(v.result)} (${rate(v.result.bitrate)})`)], 'whole')
+  }
+
+  // choose lists the qualities below the player, with the original one when this device plays it.
+  choose(more, value) {
+    const select = h('select', { id: 'quality' }, h('option', { value: '' }, value === '' && this.original ? 'Auto (now the original)' : 'Auto'), this.better, more)
+    select.value = value
+    // To or from the original it's another file; between the others the stream itself changes.
+    select.addEventListener('change', e => { if (this.original || select.value === 'original' || value === 'whole') { e.stopImmediatePropagation(); this.again(select.value) } })
+    this.quality.replaceChildren(h('label', { for: 'quality' }, 'Quality'), select, this.tv, this.nerds)
+    return select
+  }
+
+  // best offers the video as it was uploaded (HEVC or AV1) where it plays. By itself it's only used when the device has a
+  // chip for it and the connection carries it easily; anything wrong with it, and the converted one plays.
+  async best(v, at, from) {
+    const { video, run } = this, { signal } = run, o = v.original, pick = this.opts.pick, url = `${at}/original.mp4?v=${o.version}`
+    const early = ownStream(video) && pick !== 'original' // Safari only starts by itself during the click, so not after asking around
+    if (early) this.usual(v, at, from)
+    const can = await playable(video, o)
+    if (signal.aborted) return
+    if (can) this.better = h('option', { value: 'original' }, `Original: ${o.video.replace(/ .*/, '')} ${qualityName(o)}${o.hdr ? ' HDR' : ''} (${rate(o.bitrate)})`)
+    const use = can && (pick === 'original' || !pick && can.efficient && !this.small && Math.min(screen.width, screen.height) * devicePixelRatio >= 1000 && !matchMedia('(max-width: 700px)').matches && await quick(url, o.bitrate, signal))
+    if (signal.aborted) return
+    if (!use) {
+      if (!early) return this.usual(v, at, from)
+      if (can) document.getElementById('quality')?.options[0]?.after(this.better)
+      return
+    }
+    this.hls?.destroy(); this.hls = null
+    this.original = true
+    const back = why => { if (signal.aborted) return; console.warn('Not the original quality:', why); this.bad = o.version; this.again() }
+    video.addEventListener('error', () => back(video.error?.message), { signal })
+    let waits = 0
+    video.addEventListener('waiting', () => { if (!video.seeking && video.currentTime > 1 && ++waits > 3 && !pick) back('it keeps waiting') }, { signal })
+    this.choose(v.streams?.status === 'ready' ? v.streams.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`)) : [h('option', { value: 'whole' }, `${qualityName(v.result)} (${rate(v.result.bitrate)})`)], pick || '')
+    this.goTo(url)
+    if (this.opts.start) this.begin()
   }
 
   begin() { if (this.video.paused && !this.video.ended) this.video.play().catch(() => {}) }
 
   // told says how far the viewer is, once they've really watched some of it.
-  told(last) { if (this.used && this.v && this.video.duration) this.opts.onplace?.(last ? this.video.duration : this.video.currentTime, last) }
+  told(last) { if (!this.going && this.used && this.v && this.video.duration) this.opts.onplace?.(last ? this.video.duration : this.video.currentTime, last) }
 
   // stop ends what plays, and lets go of its files.
   stop() {
@@ -115,7 +183,7 @@ export class Player {
     this.cancelNext()
     this.hls?.destroy(); this.hls = null
     this.quality.replaceChildren(); this.quality.hidden = true
-    this.v = null; this.used = false; this.away = false
+    this.v = null; this.going = null; this.used = false; this.away = false; this.better = null; this.original = false
     for (const t of this.tracks) t.remove()
     if (this.video.getAttribute('src')) { this.video.removeAttribute('src'); this.video.load() }
   }
@@ -124,7 +192,7 @@ export class Player {
   close() { this.stop(); this.stats.stop(); this.keys?.abort(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}) }
 
   // again plays the same video as usual, from where it is: after a TV, for one.
-  again() { const { v, at, opts, video } = this; this.show(v, at, { ...opts, from: video.currentTime, start: !video.paused }) }
+  again(pick) { const { v, at, opts, video } = this; this.show(v, at, { ...opts, pick, from: video.currentTime, start: !video.paused || pick !== undefined && this.used }) }
 
   // toTV plays it on a TV near this device. The TV fetches the video itself, and can't sign in: opts.tv() gives an address
   // that works for it. The browser finds the TVs, but only during a click, so there are two.
@@ -158,19 +226,34 @@ export class Player {
 
   whole() { return `${this.at}/video.mp4?v=${encodeURIComponent(this.v.made || this.v.took)}` }
 
-  // goTo changes what the element plays, at the same moment of the video.
-  goTo(src) {
-    const { video } = this, at = video.currentTime, on = !video.paused
+  // goTo changes what the element plays, at the same moment of the video. late is called when it takes too long.
+  goTo(src, late) {
+    const { video, run } = this
+    this.going?.stop.abort()
+    // Changed again while the last one was loading: the element doesn't know the moment any more.
+    const going = this.going = { at: this.going ? this.going.at : video.currentTime, on: this.going ? this.going.on : !video.paused, stop: new AbortController() }
+    const signal = AbortSignal.any([run.signal, going.stop.signal])
+    // What played is let go of first: a phone has few decoders, and may keep the old one's for a while.
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
     video.src = src
-    video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; if (on) video.play().catch(() => {}) }, { once: true, signal: this.run.signal })
+    const timer = late && setTimeout(() => { if (!signal.aborted) late() }, 15000)
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+    video.addEventListener('loadedmetadata', () => {
+      clearTimeout(timer)
+      if (this.going === going) this.going = null
+      if (going.at) video.currentTime = going.at
+      if (going.on) video.play().catch(() => {})
+    }, { once: true, signal })
   }
 
   // stream plays the video in the quality the connection can carry, with a choice of quality below it. Apple's browsers
   // do that themselves; the others need hls.js. If anything's wrong with it, the whole file is played, as before.
   async stream(v, at, from) {
     const { video, quality } = this, { signal } = this.run, s = v.streams, base = `${at}/hls/${s.version}/`
-    const auto = h('option', { value: '' }, 'Auto')
-    const choice = h('select', { id: 'quality' }, auto, s.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`)))
+    const pick = s.qualities.some(q => q.file === this.opts.pick) ? this.opts.pick : ''
+    const choice = this.choose(s.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`)), pick), auto = choice.options[0]
     const shown = () => {
       const n = Math.min(video.videoWidth, video.videoHeight)
       auto.textContent = n && !choice.value ? `Auto (now ${n >= 2160 ? '4K' : n + 'p'})` : 'Auto'
@@ -184,12 +267,18 @@ export class Player {
     }
     video.addEventListener('resize', shown, { signal })
     choice.addEventListener('change', shown)
-    quality.replaceChildren(h('label', { for: 'quality' }, 'Quality'), choice, this.tv, this.nerds)
-
-    if (navigator.vendor.startsWith('Apple') && video.canPlayType('application/vnd.apple.mpegurl')) {
-      choice.addEventListener('change', () => this.goTo(base + (choice.value || 'master.m3u8')))
-      video.addEventListener('error', () => { if (video.src.includes('/hls/')) giveUp(video.error?.message) }, { signal })
-      video.src = base + 'master.m3u8'
+    if (ownStream(video)) {
+      // A quality that fails or doesn't come: the browser chooses again, and only without that the whole file, which is larger.
+      const byItself = why => {
+        if (signal.aborted) return
+        if (!choice.value) return giveUp(why)
+        console.warn('That quality doesn’t play, choosing by itself:', why)
+        choice.value = ''; shown()
+        this.goTo(base + 'master.m3u8', () => giveUp('it takes too long'))
+      }
+      choice.addEventListener('change', () => this.goTo(base + (choice.value || 'master.m3u8'), () => byItself('it takes too long')))
+      video.addEventListener('error', () => { if (video.src.includes('/hls/')) byItself(video.error?.message) }, { signal })
+      video.src = base + (pick || 'master.m3u8')
       return
     }
     let Hls
@@ -205,6 +294,7 @@ export class Player {
     })
     hls.on(Hls.Events.FRAG_LOADED, (_, e) => this.stats.arrived(e.frag.stats.total || e.frag.stats.loaded || 0))
     choice.addEventListener('change', () => { hls.nextLevel = choice.value ? hls.levels.findIndex(l => l.url[0].endsWith('/' + choice.value)) : -1 })
+    if (pick) hls.on(Hls.Events.MANIFEST_PARSED, () => { hls.nextLevel = hls.levels.findIndex(l => l.url[0].endsWith('/' + pick)) })
     hls.loadSource(base + 'master.m3u8')
     hls.attachMedia(video)
   }

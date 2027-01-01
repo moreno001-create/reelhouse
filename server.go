@@ -142,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	open("GET /media/{id}/hls/{version}/{file}", s.stream)
 	open("GET /media/{id}/video.mp4", s.video)
+	open("GET /media/{id}/original.mp4", s.originalFile)
 	open("GET /media/{id}/picture.jpg", s.pictureFile)
 	open("GET /media/{id}/preview.jpg", s.watchFile("preview.jpg", "image/jpeg"))
 	open("GET /media/{id}/subtitles.vtt", s.watchFile("subtitles.vtt", "text/vtt; charset=utf-8"))
@@ -208,12 +209,16 @@ func (s *Server) Handler() http.Handler {
 	on("DELETE /api/videos/{id}", s.erase)
 	on("POST /api/videos/{id}/stop", s.changeOne(s.stop))
 	on("POST /api/videos/{id}/convert", s.convertAgain)
+	on("DELETE /api/videos/{id}/original", s.changeOne(s.dropOriginal))
 	on("DELETE /api/videos/{id}/source", s.changeOne(s.dropSource))
 	on("POST /api/videos/{id}/picture", s.setPicture)
 	on("POST /api/videos/{id}/streams", s.changeOne(s.makeQualities))
 	on("DELETE /api/videos/{id}/streams", s.changeOne(s.removeQualities))
 	on("PUT /api/sizes", s.setSizes)
 	on("POST /api/live", s.goLive)
+	on("GET /api/obs", s.getOBS)
+	on("PUT /api/obs", s.setOBS)
+	on("DELETE /api/obs", s.dropOBS)
 	on("PUT /api/live/{id}/{n}", s.livePiece)
 	on("DELETE /api/live/{id}", s.stopLive)
 	open("GET /live/{id}/{file}", s.liveFile)
@@ -284,9 +289,13 @@ func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
 	}
 	s.lib.mu.Lock()
 	m := s.lib.member(p)
+	if m.OBS != nil && time.Since(m.OBS.Seen) > 24*time.Hour {
+		m.OBS.Seen = time.Now()
+		s.lib.savePeople()
+	}
 	places, people, news, quiet, rooms := s.lib.placesFor(m, p), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
 	s.lib.mu.Unlock()
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "lives": s.lib.livesFor(p), "hidden": s.lib.hiddenFor(p), "kids": s.lib.kidsFor(p), "one": s.lib.oneSize(nil), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "lives": s.lib.livesFor(p), "hidden": s.lib.hiddenFor(p), "kids": s.lib.kidsFor(p), "obs": s.lib.obsAddress != "", "one": s.lib.oneSize(nil), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
@@ -306,7 +315,7 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, p Person) e
 	if !slices.Contains(sizesAllowed, in.MaxShort) {
 		return errors.New("choose one of the listed sizes")
 	}
-	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, One: s.lib.oneSize(in.One), KeepSource: in.KeepSource, Private: in.Private, Hidden: in.Hidden,
+	u := &Upload{Name: clip(in.Name, 250), Size: in.Size, Modified: in.Modified, Title: clip(in.Title, 200), MaxShort: in.MaxShort, One: s.lib.oneSize(in.One), KeepSource: in.KeepSource, KeepOriginal: in.KeepOriginal, Private: in.Private, Hidden: in.Hidden,
 		Owner: p.Name, OwnerName: p.Shown, Album: in.Album, admin: p.Admin}
 	s.lib.mu.Lock()
 	u.Only = s.lib.known(in.Only)
@@ -529,7 +538,10 @@ func (s *Server) convertAgain(w http.ResponseWriter, r *http.Request, p Person) 
 	if err != nil {
 		return err
 	}
-	in := struct{ MaxShort int }{v.MaxShort}
+	in := struct {
+		MaxShort     int
+		KeepOriginal *bool
+	}{MaxShort: v.MaxShort}
 	if r.ContentLength != 0 {
 		if err := read(w, r, &in); err != nil {
 			return err
@@ -545,10 +557,19 @@ func (s *Server) convertAgain(w http.ResponseWriter, r *http.Request, p Person) 
 		case !v.HasSource && len(v.Clips) > 0 && v.Status == Failed: // highlights are joined again
 			s.lib.enqueue(v)
 			return nil
-		case !v.HasSource:
+		case !v.HasSource && v.Original == nil:
 			return errors.New("the uploaded file wasn't kept, so there's nothing to convert again")
 		case v.Status != Ready && v.Status != Failed:
 			return errors.New("it's already waiting or being converted")
+		}
+		if !v.HasSource { // the original quality is as good
+			if err := os.Link(s.lib.path(v.ID, "original.mp4"), s.lib.path(v.ID, "source")); err != nil {
+				return errors.New("the drive can't use the original quality for this")
+			}
+			v.HasSource, v.File = true, strings.TrimSuffix(v.File, filepath.Ext(v.File))+".mp4"
+		}
+		if in.KeepOriginal != nil {
+			v.KeepOriginal = *in.KeepOriginal
 		}
 		v.MaxShort, v.Status, v.Error = in.MaxShort, Checking, ""
 		go s.lib.check(v.ID) // works out again what to do with it, then queues it
@@ -588,7 +609,11 @@ func (s *Server) trim(w http.ResponseWriter, r *http.Request, p Person) error {
 				in.From, in.To = in.From+v.Trimmed.From, in.To+v.Trimmed.From
 			}
 			if !v.HasSource {
-				if err := os.Link(s.lib.path(v.ID, "video.mp4"), s.lib.path(v.ID, "source")); err != nil {
+				best := "video.mp4"
+				if v.Original != nil {
+					best = "original.mp4"
+				}
+				if err := os.Link(s.lib.path(v.ID, best), s.lib.path(v.ID, "source")); err != nil {
 					return errors.New("the drive can't keep the whole video next to the trimmed one")
 				}
 				v.File = strings.TrimSuffix(v.File, filepath.Ext(v.File)) + ".mp4"

@@ -78,12 +78,12 @@ export async function storagePage(view) {
   if (!view.querySelector('.storage')) view.replaceChildren(h('p', { class: 'quiet' }, 'Adding up…'))
   const x = await attempt(() => api('GET', '/api/space'))
   if (!x || location.hash !== '#/storage') return
-  const rows = x.videos.map(s => ({ ...s, v: videos.get(s.id), all: s.plays + s.source + s.streams + s.rest })).filter(r => r.v).sort((a, b) => b.all - a.all)
+  const rows = x.videos.map(s => ({ ...s, v: videos.get(s.id), all: s.plays + s.source + s.streams + s.original + s.rest })).filter(r => r.v).sort((a, b) => b.all - a.all)
   const sum = (list, f) => list.reduce((n, r) => n + f(r), 0), all = sum(rows, r => r.all)
   const spare = rows.filter(r => r.source && r.v.status === 'ready' && r.v.result && !r.v.trimmed && !r.v.deleted), bin = rows.filter(r => r.v.deleted)
   const people = new Map()
   for (const r of rows) { const p = people.get(r.v.owner) || { name: r.v.ownerName, n: 0, all: 0 }; p.n++; p.all += r.all; people.set(r.v.owner, p) }
-  const kinds = [['Videos as they play', sum(rows, r => r.plays), 'a'], ['Other qualities, for streaming', sum(rows, r => r.streams), 'b'], ['Uploaded files that were kept', sum(rows, r => r.source), 'c'],
+  const kinds = [['Videos as they play', sum(rows, r => r.plays), 'a'], ['Other qualities, for streaming', sum(rows, r => r.streams), 'b'], ['Original quality, next to the converted one', sum(rows, r => r.original), 'g'], ['Uploaded files that were kept', sum(rows, r => r.source), 'c'],
     ['Pictures, subtitles and the rest', sum(rows, r => r.rest) + (x.models || 0), 'd'], ['Unfinished uploads', x.uploads || 0, 'e'], ['Waiting in the import folder', x.import || 0, 'f']].filter(k => k[1])
   const table = (heads, body) => h('div', { class: 'tablebox' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, body)))
   const whole = sum(kinds, k => k[1]) || 1
@@ -102,8 +102,8 @@ export async function storagePage(view) {
       me.admin ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !one, onchange: setOne }), h('span', {}, 'Make them for new videos', h('br'), h('span', { class: 'hint' }, 'Whoever adds a video can choose otherwise.'))) : '',
       copied.length ? h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: dropCopies }, `Delete the ones there are${freed ? ` (frees ${size(freed)})` : ''}…`)) : '') : '',
     me.admin && people.size > 1 ? h('section', { class: 'panel' }, h('h2', {}, 'By person'), table(['Person', 'Videos', 'Size'], [...people.values()].sort((a, b) => b.all - a.all).map(p => h('tr', {}, h('th', { scope: 'row' }, p.name), h('td', {}, String(p.n)), h('td', {}, size(p.all)))))) : '',
-    rows.length ? h('section', { class: 'panel' }, h('h2', {}, 'By video, the largest first'), table(['Video', 'Plays', 'Qualities', 'Uploaded file', 'Together'], rows.map(r => h('tr', {}, h('th', { scope: 'row' }, h('a', { href: link(r.v) }, r.v.title), h('br'), h('span', { class: 'hint' }, [me.admin ? r.v.ownerName : '', r.v.deleted ? 'in the trash' : r.v.trimmed && r.source ? 'trimmed: the uploaded file is the whole video' : ''].filter(Boolean).join(' · '))),
-      ...[r.plays, r.streams, r.source].map(n => h('td', {}, n ? size(n) : '–')), h('td', {}, h('b', {}, size(r.all))))))) : h('p', { class: 'quiet' }, 'No videos yet.'), all ? '' : ''))
+    rows.length ? h('section', { class: 'panel' }, h('h2', {}, 'By video, the largest first'), table(['Video', 'Plays', 'Original quality', 'Other qualities', 'Uploaded file', 'Together'], rows.map(r => h('tr', {}, h('th', { scope: 'row' }, h('a', { href: link(r.v) }, r.v.title), h('br'), h('span', { class: 'hint' }, [me.admin ? r.v.ownerName : '', r.v.deleted ? 'in the trash' : r.v.trimmed && r.source ? 'trimmed: the uploaded file is the whole video' : ''].filter(Boolean).join(' · '))),
+      ...[r.plays, r.original, r.streams, r.source].map(n => h('td', {}, n ? size(n) : '–')), h('td', {}, h('b', {}, size(r.all))))))) : h('p', { class: 'quiet' }, 'No videos yet.'), all ? '' : ''))
 }
 
 // ---- downloads

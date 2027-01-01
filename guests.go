@@ -81,7 +81,7 @@ func (v Video) viewFor(p Person) *Video {
 // called.
 func (v Video) outside() *Video {
 	out := &Video{ID: v.ID, Title: v.Title, Description: v.Description, Added: v.Added, Status: Ready, Picture: v.Picture,
-		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Preview: v.Preview, Chapters: v.Chapters, Intro: v.Intro}
+		Source: v.Source, Result: v.Result, Plan: v.Plan, Took: v.Took, Preview: v.Preview, Chapters: v.Chapters, Intro: v.Intro, Original: v.Original}
 	if v.Streams != nil && v.Streams.Status == Ready {
 		out.Streams = v.Streams
 	}
@@ -352,6 +352,12 @@ func (s *Server) sharing(mux *http.ServeMux) {
 			return f(w, r, x.Videos[i])
 		})
 	}
+	media("original.mp4", func(w http.ResponseWriter, r *http.Request, v Video) error {
+		if v.Original == nil {
+			return errNotFound
+		}
+		return s.file(w, r, v.ID, "original.mp4", "video/mp4")
+	})
 	media("video.mp4", func(w http.ResponseWriter, r *http.Request, v Video) error {
 		return s.file(w, r, v.ID, "video.mp4", "video/mp4")
 	})
