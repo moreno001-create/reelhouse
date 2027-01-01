@@ -98,9 +98,10 @@ func fingerprint(path string) string {
 }
 
 // twin finds a video made from the same file that p may see: by its fingerprint, or for older videos by name and size.
-// One that can be watched, or soon, comes before one in the trash or that couldn't be converted (called with the lock held).
+// One that can be watched, or soon, comes before one in the trash or that couldn't be converted; else the one that was
+// here first (called with the lock held).
 func (l *Library) twin(p Person, name string, size int64, print string) *Video {
-	var gone *Video
+	var best *Video
 	for _, v := range l.videos {
 		if !v.seenBy(p) {
 			continue
@@ -109,14 +110,11 @@ func (l *Library) twin(p Person, name string, size int64, print string) *Video {
 		if v.Print != "" && print != "" {
 			same = v.Print == print
 		}
-		if same && v.here() {
-			return v
-		}
-		if same {
-			gone = v
+		if same && (best == nil || v.here() && !best.here() || v.here() == best.here() && v.Added.Before(best.Added)) {
+			best = v
 		}
 	}
-	return gone
+	return best
 }
 
 // here says whether adding its file again would be for nothing.
