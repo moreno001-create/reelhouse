@@ -2,6 +2,7 @@
 // downloads, news and notifications.
 import { h, clock, qualityName } from './player.js'
 import { allToSeries } from './groups.js'
+import { troublePanel } from './line.js'
 import { hid, one, making, load, api, attempt, toast, dialog, close, confirmThen, whoChoice, whoOf, size, ago, count, shows, mine, mineAlbum, shot, link, videos, albums, me, pushKey, render, watching } from './app.js'
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -18,7 +19,7 @@ export function pickShot(v) {
 }
 
 // each does something with every video, a few at a time, and says how it went.
-async function each(list, f, done) {
+export async function each(list, f, done) {
   const todo = [...list], wrong = []
   await Promise.all(Array.from({ length: 4 }, async () => { for (let v; (v = todo.shift());) try { await f(v) } catch (e) { wrong.push(`“${v.title}”: ${e.message}`) } }))
   if (wrong.length) toast(`${plural(wrong.length, 'video', 'videos')} didn’t work. ${wrong[0]}`)
@@ -102,7 +103,7 @@ export async function storagePage(view) {
       copied.length ? h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: dropCopies }, `Delete the ones there are${freed ? ` (frees ${size(freed)})` : ''}…`)) : '') : '',
     me.admin && people.size > 1 ? h('section', { class: 'panel' }, h('h2', {}, 'By person'), table(['Person', 'Videos', 'Size'], [...people.values()].sort((a, b) => b.all - a.all).map(p => h('tr', {}, h('th', { scope: 'row' }, p.name), h('td', {}, String(p.n)), h('td', {}, size(p.all)))))) : '',
     rows.length ? h('section', { class: 'panel' }, h('h2', {}, 'By video, the largest first'), table(['Video', 'Plays', 'Original quality', 'Other qualities', 'Uploaded file', 'Together'], rows.map(r => h('tr', {}, h('th', { scope: 'row' }, h('a', { href: link(r.v) }, r.v.title), h('br'), h('span', { class: 'hint' }, [me.admin ? r.v.ownerName : '', r.v.deleted ? 'in the trash' : r.v.trimmed && r.source ? 'trimmed: the uploaded file is the whole video' : ''].filter(Boolean).join(' · '))),
-      ...[r.plays, r.original, r.streams, r.source].map(n => h('td', {}, n ? size(n) : '–')), h('td', {}, h('b', {}, size(r.all))))))) : h('p', { class: 'quiet' }, 'No videos yet.'), all ? '' : ''))
+      ...[r.plays, r.original, r.streams, r.source].map(n => h('td', {}, n ? size(n) : '–')), h('td', {}, h('b', {}, size(r.all))))))) : h('p', { class: 'quiet' }, 'No videos yet.'), me.admin ? troublePanel() : ''))
 }
 
 // ---- downloads

@@ -71,7 +71,8 @@ type extraJob struct {
 
 // nextExtra finds something to make, and what: "" for the timeline pictures (called with the lock held). Conversions and qualities go first.
 func (l *Library) nextExtra() (*Video, string) {
-	if len(l.queue) > 0 || len(l.streamQueue) > 0 || len(l.stopping) > 0 || l.streaming != nil {
+	resting := l.resting() // then the others wait for the night, and only what's light or was asked for is done
+	if !resting && (len(l.queue) > 0 || len(l.streamQueue) > 0) || len(l.stopping) > 0 || l.streaming != nil {
 		return nil, ""
 	}
 	var list []*Video
@@ -87,7 +88,7 @@ func (l *Library) nextExtra() (*Video, string) {
 		}
 	}
 	for _, v := range list {
-		if l.needsSound(v) {
+		if !resting && l.needsSound(v) {
 			return v, "intro"
 		}
 	}
@@ -100,6 +101,9 @@ func (l *Library) nextExtra() (*Video, string) {
 		return nil, ""
 	}
 	for _, asked := range []bool{true, false} { // the ones someone asked for first
+		if !asked && resting {
+			break
+		}
 		for _, v := range list {
 			if v.Subs != nil && v.Subs.Status == Queued && (v.Subs.Want != "") == asked || !asked && v.Subs == nil && l.autoSubs {
 				return v, "subs"

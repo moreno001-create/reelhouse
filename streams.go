@@ -250,7 +250,7 @@ func (l *Library) RunStreams(ctx context.Context) {
 	for {
 		l.mu.Lock()
 		id := ""
-		if len(l.streamQueue) > 0 {
+		if len(l.streamQueue) > 0 && !l.resting() {
 			id = l.streamQueue[0]
 			l.streamQueue = l.streamQueue[1:]
 		}
@@ -266,6 +266,7 @@ func (l *Library) RunStreams(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-l.streamWake:
+		case <-time.After(restLook):
 		}
 	}
 }

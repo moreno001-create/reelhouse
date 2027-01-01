@@ -204,3 +204,10 @@ body:has(.pickbar) .mini { bottom: 100px; } .storage .buttons > * { white-space:
 @media (max-width: 640px) { #swap, #onair { order: 10; } .top:has(#swap:not([hidden]), #onair:not([hidden])) #search { flex: 1 1 40%; min-width: 0; } .screen:has(video[autoplay]) { min-height: 180px; } }
 .steps { display: grid; gap: 16px; margin: 0; padding-left: 22px; } .copyline { display: flex; align-items: end; gap: 8px; margin: 10px 0; } .copyline label { flex: 1; min-width: 0; } .copyline input { width: 100%; font-family: ui-monospace, monospace; }
 .g { background: light-dark(#a3476f, #f09abb); }
+
+.alljobs { padding: 10px 0; border-top: 1px solid var(--line); }
+.linepage .bargroup, .doubles .bargroup { margin: 0; } .linepage .panel .job:first-child { padding-top: 0; } .lists { width: 100%; } .times { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; } .times select { width: auto; } .times[hidden] { display: none; }
+.twins { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 16px; } .twins article { display: grid; align-content: start; gap: 4px; min-width: 0; } .twins h3 { overflow-wrap: anywhere; }
+.steps { margin: 0; padding: 10px; max-height: 40vh; overflow: auto; max-width: 100%; text-align: left; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; background: #0006; border-radius: 6px; } .panel .steps { background: none; border: 1px solid var(--line); margin-top: 8px; }
+.over { overflow: auto; align-content: safe center; justify-content: safe center; } .screen .over p { margin: 0; padding: 0; } .over .row { flex-wrap: wrap; justify-content: center; } .over .steps { max-height: 90px; } .over .steps[hidden] { display: none; }
+@media (max-width: 600px) { .over { padding: 10px; gap: 8px; } .over .row { gap: 8px; } .over .row button { padding: 6px 10px; min-height: 36px; font-size: .9rem; } }

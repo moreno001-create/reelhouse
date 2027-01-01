@@ -205,7 +205,13 @@ func (s *Server) Handler() http.Handler {
 	on("POST /api/videos/{id}/restore", s.changeOne(func(id string) (Video, error) { return s.lib.Trash(id, false) }))
 	on("DELETE /api/videos/{id}", s.erase)
 	on("POST /api/videos/{id}/stop", s.changeOne(s.stop))
+	on("POST /api/videos/{id}/first", s.changeOne(s.first))
 	on("POST /api/videos/{id}/convert", s.convertAgain)
+	on("POST /api/line", s.line)
+	on("PUT /api/night", s.setNight)
+	on("GET /api/doubles", s.doubles)
+	on("POST /api/trouble", s.tellTrouble)
+	on("GET /api/trouble", s.listTroubles)
 	on("DELETE /api/videos/{id}/original", s.changeOne(s.dropOriginal))
 	on("DELETE /api/videos/{id}/source", s.changeOne(s.dropSource))
 	on("POST /api/videos/{id}/picture", s.setPicture)
@@ -292,7 +298,7 @@ func (s *Server) all(w http.ResponseWriter, _ *http.Request, p Person) error {
 	}
 	places, people, news, quiet, rooms := s.lib.placesFor(m, p), s.lib.everyone(), slices.Clone(m.News), slices.Clone(m.Quiet), s.lib.roomsFor(p)
 	s.lib.mu.Unlock()
-	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "lives": s.lib.livesFor(p), "hidden": s.lib.hiddenFor(p), "obs": s.lib.obsAddress != "", "one": s.lib.oneSize(nil), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
+	reply(w, http.StatusOK, map[string]any{"me": p, "videos": videos, "albums": albums, "places": places, "people": people, "news": news, "quiet": quiet, "rooms": rooms, "lives": s.lib.livesFor(p), "hidden": s.lib.hiddenFor(p), "obs": s.lib.obsAddress != "", "one": s.lib.oneSize(nil), "night": s.lib.night(), "pushKey": s.lib.pushPublic(), "subtitles": s.lib.whisper != "", "translate": s.lib.canTranslate(), "uploads": s.lib.UploadsOf(p),
 		"free": freeSpace(s.lib.dir), "total": totalSpace(s.lib.dir), "trashDays": trashDays})
 	return nil
 }
@@ -512,11 +518,7 @@ func (s *Server) stop(id string) (Video, error) {
 	return s.lib.Change(id, func(v *Video) error {
 		switch v.Status {
 		case Queued:
-			s.lib.queue = slices.DeleteFunc(s.lib.queue, func(x string) bool { return x == id })
-			v.Status, v.Error = Failed, "Converting was stopped."
-			if v.Result != nil {
-				v.Status, v.Error, v.Trim = Ready, "", v.Trimmed
-			}
+			s.lib.unline(v)
 		case Converting:
 			if stop := s.lib.stopping[id]; stop != nil {
 				stop()

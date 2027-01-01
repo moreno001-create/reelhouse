@@ -14,30 +14,36 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // A container on a Mac can't use its video chip. Homeport can: when REELHOUSE_HELPER_URL and _KEY are set, conversions are
 // done there, on the same files. If that doesn't work, the processor does it here, as always.
 
-type helper struct{ url, key string }
+type helper struct {
+	url, key string
+	readsNo  sync.Map // codecs this computer's chip can't read, only write
+}
 
 func newHelper(url, key string) *helper {
 	if url == "" || key == "" {
 		return nil
 	}
-	return &helper{strings.TrimSuffix(url, "/"), key}
+	return &helper{url: strings.TrimSuffix(url, "/"), key: key}
 }
 
 // helperJob says what to make. The files are in the data folder; it's never a command.
 type helperJob struct {
-	Src     string      `json:"src"`
-	Video   int         `json:"video"`
-	Audio   int         `json:"audio"` // -1 without sound
-	From    float64     `json:"from,omitempty"`
-	Length  float64     `json:"length,omitempty"`
-	Max60   bool        `json:"max60,omitempty"`
-	Outputs []helperOut `json:"outputs"`
+	Src    string  `json:"src"`
+	Video  int     `json:"video"`
+	Audio  int     `json:"audio"` // -1 without sound
+	From   float64 `json:"from,omitempty"`
+	Length float64 `json:"length,omitempty"`
+	Max60  bool    `json:"max60,omitempty"`
+	// Software: the processor reads it, the chip writes. A Homeport that doesn't know this tries the chip for both.
+	Software bool        `json:"software,omitempty"`
+	Outputs  []helperOut `json:"outputs"`
 }
 
 type helperOut struct {
@@ -117,7 +123,15 @@ func (l *Library) onChip(ctx context.Context, in *Info, p *Plan, trim *Trim, id,
 			job.Outputs[0].Sound, job.Outputs[0].Channels = "aac", min(2, in.Channels)
 		}
 	}
-	if err := l.helper.do(ctx, job, length, tell); err != nil {
+	_, job.Software = l.helper.readsNo.Load(in.videoCodec)
+	err := l.helper.do(ctx, job, length, tell)
+	if err != nil && ctx.Err() == nil && in.videoCodec == "av1" && !job.Software { // chips before the M3 can't read it
+		job.Software = true
+		if err = l.helper.do(ctx, job, length, tell); err == nil {
+			l.helper.readsNo.Store(in.videoCodec, true)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	out, err := probe(ctx, chip, "video.mp4")

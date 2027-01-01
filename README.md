@@ -36,6 +36,9 @@ every device, and edit or delete it.
 - The video plays on in a corner while browsing (each device can turn that off), or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
   gets an address that works for 12 hours, as it can't sign in.
 - Smaller copies for slow connections are optional: an admin chooses for the site (Storage), whoever adds a video for that one.
+- The Conversions page shows the line: stop or start all at once, do one first, or keep the heavy work for the night.
+- The Duplicates page finds videos that are here twice, also the same film in another format or size (by its timeline pictures), and lets you choose which to keep.
+- When a video doesn't play, the player says what it knows and offers another way; admins see what it tried on the Storage page.
 - Downloads in a smaller size, skipping files that are there already (exactly the same file, whatever its name), a row with this day in earlier years, and a storage page.
 - News of new videos, comments and finished conversions, also as notifications when the page is closed (Web Push, encrypted; they go through the
   browser's maker). It can be put on the home screen; on Android videos can then be sent to it from the share menu. These need https.

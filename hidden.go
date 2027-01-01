@@ -21,6 +21,7 @@ import (
 
 // Settings are what admins choose for the whole site.
 type Settings struct {
+	Night  *Night      `json:"night,omitempty"` // when the heavy work is done; nil for always
 	Hidden *HiddenLock `json:"hidden,omitempty"`
 	One    bool        `json:"one,omitempty"` // new videos get no smaller copies, unless whoever adds them says so
 }

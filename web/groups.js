@@ -85,7 +85,7 @@ const twice = d => { if (d.get('password') !== d.get('again')) throw new Error('
 
 export async function lock() {
   await attempt(() => api('POST', '/api/hidden/lock'))
-  if (/^#\/(hidden|series\/[^/]+\/hidden)$/.test(location.hash) || videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden) location.hash = '#/'
+  if (/^#\/(hidden(\/line|\/doubles)?|series\/[^/]+\/hidden)$/.test(location.hash) || videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden) location.hash = '#/'
   listen()
 }
 
@@ -108,7 +108,7 @@ export function hiddenPage(view) {
   const words = document.getElementById('search').value.toLowerCase().split(/\s+/).filter(Boolean)
   const all = [...videos.values()].filter(v => v.hidden && !v.deleted), series = words.length ? new Map() : seriesOf(true)
   const list = all.filter(v => !series.has(v.episode?.key) && words.every(w => `${v.title} ${v.description}`.toLowerCase().includes(w))).sort((a, b) => b.added.localeCompare(a.added))
-  view.replaceChildren(h('div', { class: 'bargroup' }, h('div', {}, h('h1', {}, 'Hidden'), h('p', { class: 'quiet' }, `${count(all.length)}. It locks when it isn’t used for 30 minutes.`)), h('div', { class: 'row' }, h('button', { onclick: () => document.getElementById('files').click() }, 'Upload here'), h('button', { onclick: change }, 'Password and people'))),
+  view.replaceChildren(h('div', { class: 'bargroup' }, h('div', {}, h('h1', {}, 'Hidden'), h('p', { class: 'quiet' }, `${count(all.length)}. It locks when it isn’t used for 30 minutes.`)), h('div', { class: 'row' }, h('button', { onclick: () => document.getElementById('files').click() }, 'Upload here'), h('a', { class: 'button', href: '#/hidden/line' }, 'Conversions'), h('a', { class: 'button', href: '#/hidden/doubles' }, 'Duplicates'), h('button', { onclick: change }, 'Password and people'))),
     list.length || series.size ? h('div', { class: 'grid' }, [...series.values()].map(seriesTile), list.map(tile)) : h('div', { class: 'empty' }, h('h2', {}, words.length ? 'Nothing matches that search' : 'Nothing in it yet'), h('p', { class: 'quiet' }, 'Upload videos here, or press Edit on a video of yours and put it in the hidden section.')))
 }
 function change() {

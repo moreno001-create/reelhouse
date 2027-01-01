@@ -472,6 +472,7 @@ func TestVideoChip(t *testing.T) {
 	defer end()
 	s.sees("alice")
 	how := make(chan string, 1)
+	var asked []bool
 	chip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var job helperJob
 		_ = json.NewDecoder(r.Body).Decode(&job)
@@ -481,6 +482,13 @@ func TestVideoChip(t *testing.T) {
 		x := "ok"
 		if strings.HasSuffix(job.Src, "source") {
 			x = <-how
+		}
+		if x == "no AV1" { // as an M1: it can only write it
+			asked = append(asked, job.Software)
+			if x = "ok"; !job.Software {
+				x = "error: no AV1"
+				how <- "no AV1"
+			}
 		}
 		if x == "refuse" {
 			http.Error(w, "busy", 503)
@@ -520,6 +528,13 @@ func TestVideoChip(t *testing.T) {
 		}
 		if by := v.Result.Profile != "High"; by != (x == "ok") { // the stand-in's quick settings don't make High
 			t.Errorf("%s: made by the chip: %v (%s)", x, by, v.Result.Profile)
+		}
+	}
+	for i, secs := range []string{"5", "6"} { // the second time it's known
+		how <- "no AV1"
+		v := s.until(s.upload("alice", "av1.mkv", clipOf(t, "x.mkv", "-t", secs, "-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p", "-c:a", "aac"), ""), streamed)
+		if want := [][]bool{{false, true}, {false, true, true}}[i]; v.Status != Ready || v.Result.Video != "H.264" || !slices.Equal(asked, want) || v.Result.Profile == "High" {
+			t.Errorf("AV1: %v %s %+v", asked, v.Error, v.Result)
 		}
 	}
 }

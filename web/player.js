@@ -104,14 +104,16 @@ export class Player {
   // show plays v. at is the start of its files' addresses: /media/ID, or /s/SECRET/ID. opts: from (seconds), start (play by
   // itself, when the browser lets it), onplace(seconds, last), next() giving {title, go} or null.
   show(v, at, opts = {}) {
+    const before = this.seen
     this.stop()
+    if (before !== v.id) { this.seen = v.id; this.steps = []; this.tried = new Set(); this.told_ = false; this.began = performance.now() }
     this.v = v; this.at = at; this.opts = opts
     this.run = new AbortController()
     const { video, quality } = this, on = (e, f, once) => video.addEventListener(e, f, { signal: this.run.signal, once })
     if (this.frame.parentNode !== this.screen) this.screen.replaceChildren(this.frame)
     if (v.picture) video.poster = `${at}/picture.jpg?v=${v.picture}`; else video.removeAttribute('poster')
     const from = opts.from || 0
-    if (from) on('loadedmetadata', () => { if (from < video.duration - 1) video.currentTime = from }, true)
+    if (from) on('loadedmetadata', () => { if (from < video.duration - 1 || opts.same) video.currentTime = from }, true)
     on('loadedmetadata', () => { video.playbackRate = this.speed })
     if (opts.start) on('loadedmetadata', () => this.begin(), true)
     on('ended', () => { this.told(true); this.offerNext() })
@@ -119,6 +121,7 @@ export class Player {
     on('pause', () => this.told())
     let last = 0
     on('timeupdate', () => { if (Math.abs(video.currentTime - last) >= 10) { last = video.currentTime; this.told() } })
+    this.watchOver()
     this.subtitles()
     this.paint?.()
     this.stats.fresh()
@@ -129,9 +132,55 @@ export class Player {
   }
 
   usual(v, at, from) {
-    if (v.streams?.status === 'ready') return this.stream(v, at, from)
+    const ready = v.streams?.status === 'ready', all = h('option', { value: 'whole' }, `${ready ? 'The whole file: ' : ''}${qualityName(v.result)} (${rate(v.result.bitrate)})`)
+    if (ready && this.opts.pick !== 'whole') return this.stream(v, at, from)
+    this.step('the whole file'); this.tried.add('whole')
     this.video.src = this.whole()
-    if (this.better) this.choose([h('option', { value: 'whole' }, `${qualityName(v.result)} (${rate(v.result.bitrate)})`)], 'whole')
+    if (ready) this.choose([all, v.streams.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`))], 'whole')
+    else if (this.better) this.choose([all], 'whole')
+  }
+
+  // step notes what the player does, for when a video doesn't play.
+  step(text) { this.steps.push(`${((performance.now() - this.began) / 1000).toFixed(1)} s: ${text}`); if (this.steps.length > 60) this.steps.shift() }
+
+  // watchOver notes how it goes, and offers another way when a video breaks off or nothing comes for a while.
+  watchOver() {
+    const { video, run } = this, { signal } = run, on = (e, f) => video.addEventListener(e, f, { signal })
+    const where = () => `at ${video.currentTime.toFixed(1)} s, ready ${video.readyState}, network ${video.networkState}`
+    on('loadedmetadata', () => this.step(`opened, ${video.videoWidth}×${video.videoHeight}`))
+    on('playing', () => this.step('plays ' + where()))
+    on('waiting', () => this.step('waits ' + where()))
+    on('error', () => {
+      const e = video.error
+      this.step(`error ${e?.code} ${e?.message || ''} ${where()}`)
+      if (this.away || !video.src.includes('/video.mp4')) return // the others have a way out of their own
+      this.trouble({ 2: 'The connection broke off.', 3: 'This device can’t decode it.' }[e?.code] || 'This device can’t open it, or the server didn’t send it.')
+    })
+    let last = -1, since = performance.now()
+    const timer = setInterval(() => {
+      if (video.currentTime !== last || video.paused && !this.going?.on || video.ended || this.away || document.hidden) {
+        if (this.troubled && video.currentTime !== last && last >= 0 && !video.paused) { this.troubled = false; this.over.hidden = true }
+        last = video.currentTime; since = performance.now()
+        if (last > 0) this.spot = last
+      } else if (performance.now() - since > 20000 && !this.troubled) {
+        this.step('nothing for 20 s ' + where())
+        this.trouble('Nothing came in for 20 seconds.')
+      }
+    }, 1000)
+    signal.addEventListener('abort', () => clearInterval(timer), { once: true })
+  }
+
+  // trouble says that it doesn't play, and what can be done.
+  trouble(why) {
+    if (this.small || !this.v) return
+    this.troubled = true
+    const q = this.v.streams?.status === 'ready' ? this.v.streams.qualities : [], ways = [q.length ? '' : null, q.at(-1)?.file, 'whole'].filter(x => x !== null && x !== undefined && !this.tried.has(x))
+    const go = pick => { this.step(`asked for ${pick === undefined ? 'the same again' : pick || 'the streams'}`); this.again(pick, this.spot, true) }
+    const steps = h('pre', { class: 'steps', hidden: true }, this.steps.join('\n'))
+    this.over.replaceChildren(h('p', { class: 'title' }, 'This video isn’t playing'), h('p', {}, why, ways.length ? '' : /iPhone|iPad/.test(navigator.userAgent) ? ' If other videos don’t play either, restart this device: that has helped before.' : ' Try it in another browser, or download it.'),
+      h('div', { class: 'row' }, h('button', { class: ways.length ? '' : 'main', onclick: () => go(this.opts.pick) }, 'Try again'), ways.length ? h('button', { class: 'main', onclick: () => go(ways[0]) }, 'Try another way') : '', h('button', { onclick: () => { steps.hidden = !steps.hidden } }, 'Details')), steps)
+    this.over.hidden = false
+    if (!this.told_) { this.told_ = true; this.opts.ontrouble?.({ what: why, steps: this.steps }) }
   }
 
   // choose lists the qualities below the player, with the original one when this device plays it.
@@ -161,8 +210,8 @@ export class Player {
       return
     }
     this.hls?.destroy(); this.hls = null
-    this.original = true
-    const back = why => { if (signal.aborted) return; console.warn('Not the original quality:', why); this.bad = o.version; this.again() }
+    this.original = true; this.step('the original')
+    const back = why => { if (signal.aborted) return; console.warn('Not the original quality:', why); this.step('not the original: ' + why); this.bad = o.version; this.again() }
     video.addEventListener('error', () => back(video.error?.message), { signal })
     let waits = 0
     video.addEventListener('waiting', () => { if (!video.seeking && video.currentTime > 1 && ++waits > 3 && !pick) back('it keeps waiting') }, { signal })
@@ -180,6 +229,7 @@ export class Player {
   stop() {
     if (this.v) this.told(this.video.ended)
     this.run?.abort()
+    this.troubled = false; this.spot = 0
     this.cancelNext()
     this.hls?.destroy(); this.hls = null
     this.quality.replaceChildren(); this.quality.hidden = true
@@ -192,7 +242,8 @@ export class Player {
   close() { this.stop(); this.stats.stop(); this.keys?.abort(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}) }
 
   // again plays the same video as usual, from where it is: after a TV, for one.
-  again(pick) { const { v, at, opts, video } = this; this.show(v, at, { ...opts, pick, from: video.currentTime, start: !video.paused || pick !== undefined && this.used }) }
+  again(pick, from, start) { const { v, at, opts, video } = this; this.show(v, at, { ...opts, pick, same: !video.ended, from: from || video.currentTime, // the same spot, also in the last second
+      start: start || !video.paused || pick !== undefined && this.used }) }
 
   // toTV plays it on a TV near this device. The TV fetches the video itself, and can't sign in: opts.tv() gives an address
   // that works for it. The browser finds the TVs, but only during a click, so there are two.
@@ -253,6 +304,7 @@ export class Player {
   async stream(v, at, from) {
     const { video, quality } = this, { signal } = this.run, s = v.streams, base = `${at}/hls/${s.version}/`
     const pick = s.qualities.some(q => q.file === this.opts.pick) ? this.opts.pick : ''
+    this.step('streams, ' + (pick || 'by itself')); this.tried.add(pick)
     const choice = this.choose(s.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`)), pick), auto = choice.options[0]
     const shown = () => {
       const n = Math.min(video.videoWidth, video.videoHeight)
@@ -260,7 +312,7 @@ export class Player {
     }
     const giveUp = why => {
       if (signal.aborted) return
-      console.warn('Streaming stopped, playing the whole file:', why)
+      console.warn('Streaming stopped, playing the whole file:', why); this.step('no stream: ' + why + '; the whole file'); this.tried.add('whole')
       this.hls?.destroy(); this.hls = null
       quality.replaceChildren(this.tv, this.nerds)
       this.goTo(this.whole())
@@ -272,7 +324,7 @@ export class Player {
       const byItself = why => {
         if (signal.aborted) return
         if (!choice.value) return giveUp(why)
-        console.warn('That quality doesn’t play, choosing by itself:', why)
+        console.warn('That quality doesn’t play, choosing by itself:', why); this.step(`not ${choice.value}: ${why}`); this.tried.add('')
         choice.value = ''; shown()
         this.goTo(base + 'master.m3u8', () => giveUp('it takes too long'))
       }
@@ -351,7 +403,7 @@ export class Player {
     this.over.hidden = false
     this.timer = setInterval(() => { count.textContent = `${--left}`; if (left <= 0) go() }, 1000)
   }
-  cancelNext() { clearInterval(this.timer); this.over.hidden = true }
+  cancelNext() { clearInterval(this.timer); if (!this.troubled) this.over.hidden = true }
 
   // ---- controls of our own
 

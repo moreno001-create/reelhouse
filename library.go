@@ -101,6 +101,8 @@ type Library struct {
 	videos   map[string]*Video
 	queue    []string
 	wake     chan struct{}
+	now      map[string]bool // in the queue, and asked for by day too
+	clock    func() time.Time
 	stopping map[string]context.CancelFunc // the conversions under way
 	uploads  map[string]*Upload
 
@@ -134,6 +136,9 @@ type Library struct {
 	fresh      []string // new videos nobody was told about yet
 	freshTimer *time.Timer
 
+	looks    looks
+	troubles troubles
+
 	setMu    sync.Mutex // never held while waiting for mu
 	settings Settings
 	passes   map[string]*hiddenPass
@@ -150,6 +155,7 @@ func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
 func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
+		now: map[string]bool{}, clock: time.Now, looks: looks{of: map[string]look{}},
 		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2),
 		albums: map[string]*Album{}, people: map[string]*Member{}, guesses: map[string]guesses{}, extraWake: make(chan struct{}, 1), spoken: map[string]spoken{},
 		rooms: map[string]*room{}, tv: map[string]tvPass{}, lives: map[string]*Live{}, ended: map[string]*Live{}, passes: map[string]*hiddenPass{}}
@@ -181,6 +187,7 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 		}
 	}
 	l.openUploads()
+	l.openTroubles()
 	l.openLives()
 	return l, nil
 }
@@ -339,11 +346,10 @@ func sentence(err error) string {
 // are converted (called with the lock held).
 func (l *Library) enqueue(v *Video) {
 	v.Status, v.Error, v.Progress = Queued, "", nil
-	quick := func(v *Video) bool { return v != nil && v.Plan != nil && v.Plan.Mode != "full" }
 	if !slices.Contains(l.queue, v.ID) {
 		at := len(l.queue)
-		if quick(v) {
-			if i := slices.IndexFunc(l.queue, func(id string) bool { return !quick(l.videos[id]) }); i >= 0 {
+		if v.quick() {
+			if i := slices.IndexFunc(l.queue, func(id string) bool { x := l.videos[id]; return x != nil && !x.quick() && !l.now[id] }); i >= 0 {
 				at = i
 			}
 		}
@@ -361,6 +367,7 @@ func (l *Library) unqueue(id string) {
 	l.pauseStreams(id)
 	l.stopExtra(id)
 	l.queue = slices.DeleteFunc(l.queue, func(x string) bool { return x == id })
+	delete(l.now, id)
 	if stop := l.stopping[id]; stop != nil {
 		stop()
 	}
@@ -397,11 +404,7 @@ func (l *Library) Run(ctx context.Context) {
 	go l.sweep(ctx)
 	for {
 		l.mu.Lock()
-		id := ""
-		if len(l.queue) > 0 {
-			id = l.queue[0]
-			l.queue = l.queue[1:]
-		}
+		id := l.nextInLine()
 		l.mu.Unlock()
 		if id != "" {
 			l.convert(ctx, id)
@@ -414,6 +417,7 @@ func (l *Library) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-l.wake:
+		case <-time.After(restLook):
 		}
 	}
 }
@@ -513,7 +517,7 @@ func (l *Library) convert(ctx context.Context, id string) {
 	case job.Err() != nil && v.Deleted != nil: // put in the trash meanwhile: done again if it's taken out
 		v.Status = Queued
 	case job.Err() != nil:
-		v.Status, v.Error = Failed, "Converting was stopped."
+		v.Status, v.Error = Failed, wasStopped
 	case err != nil:
 		v.Status, v.Error = Failed, sentence(err)
 		log.Printf("%s (%s) wasn't converted: %v", v.name(), id, err)

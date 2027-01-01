@@ -3,6 +3,7 @@ import { h, rate, clock, qualityName, languageName, Player, autoNext, corner, sh
 import { Together } from './together.js'
 import * as more from './more.js'
 import * as groups from './groups.js'
+import { linePage, lineMoved, doublesPage } from './line.js'
 import * as air from './live.js'
 
 const $ = id => document.getElementById(id)
@@ -10,7 +11,7 @@ export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 export const albums = new Map()   // id -> album
 export const places = new Map()   // video id -> how far this person is: {at, of, done, when}
-export let people = [], hid = null, one = false, obs = false // who can be chosen; what's known of the hidden section; whether new videos get one size only
+export let people = [], hid = null, one = false, obs = false, night = null // who can be chosen; what's known of the hidden section; whether new videos get one size only
 let canWrite = false, canTranslate = [] // whether the server can write subtitles, and in which other languages
 export let me = {}, watching = null, pushKey = ''
 let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
@@ -48,6 +49,8 @@ export function ago(d) {
 }
 const lines = i => Math.min(i.width, i.height) + 'p'
 const channels = n => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' })[n] || n + ' channels'
+export const hour = n => new Date(2000, 0, 1, n).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+const atNight = () => night ? `, between ${hour(night.from)} and ${hour(night.to)}` : ''
 export const making = v => !v.deleted && v.status === 'ready' && ['queued', 'making'].includes(v.streams?.status)
 export const mine = v => !me.guest && (v.owner === me.name || me.admin)
 const works = sh => sh && (!sh.ends || new Date(sh.ends) > Date.now())
@@ -58,10 +61,10 @@ export const shows = v => v && !v.deleted && v.result
 export const mineAlbum = a => !me.guest && (a.owner === me.name || me.admin)
 const inAlbum = a => a.videos.map(id => videos.get(id)).filter(v => v && !v.deleted)
 export const link = (v, a, t) => `#/v/${v.id}${a ? '/a/' + a.id : ''}${t ? '?t=' + Math.floor(t) : ''}`
-const busy = v => !v.deleted && ['checking', 'queued', 'converting'].includes(v.status)
+export const busy = v => !v.deleted && ['checking', 'queued', 'converting'].includes(v.status)
 
 // codecs says what a video is and what it's turned into: "HEVC (H.265) 2160p → H.264 1080p".
-function codecs(v) {
+export function codecs(v) {
   const s = v.source, p = v.plan
   if (!s || !p) return ''
   if (p.mode === 'copy') return `${s.video} ${lines(s)}, kept as it is`
@@ -70,18 +73,18 @@ function codecs(v) {
   return `${s.video} ${lines(s)} → ${p.video} ${lines(p)}${sound}`
 }
 
-function doing(v) {
+export function doing(v) {
   if (v.status === 'checking') return 'Checking which codecs it uses…'
-  if (v.status === 'queued') return v.place > 1 ? `Waiting to convert, number ${v.place} in line` : 'Next to convert'
+  if (v.status === 'queued') return (v.place > 1 ? `Waiting to convert, number ${v.place} in line` : 'Next to convert') + (v.plan?.mode === 'full' ? atNight() : '')
   const p = v.progress || { percent: 0 }
   const verb = v.plan?.mode === 'copy' ? 'Preparing' : 'Converting'
   return [`${verb} ${Math.floor(p.percent)}%`, p.chip ? 'on the video chip' : '', p.speed ? `${p.speed.toFixed(1)}× real time` : '', p.fps ? `${Math.round(p.fps)} frames/s` : '',
     p.size ? `${size(p.size)} written` : '', left(p.left)].filter(Boolean).join(' · ')
 }
 
-function doingStreams(v) {
+export function doingStreams(v) {
   const s = v.streams, p = s.progress || { percent: 0 }
-  if (s.status === 'queued') return 'It can be watched already. Other qualities are made after the ones before it.'
+  if (s.status === 'queued') return `It can be watched already. Other qualities are made after the ones before it${atNight()}.`
   return [`${Math.floor(p.percent)}%`, p.speed ? `${p.speed.toFixed(1)}× real time` : '', left(p.left), 'it can be watched already'].filter(Boolean).join(' · ')
 }
 const streamsTitle = v => v.streams.qualities ? `Making qualities for streaming: ${v.streams.qualities.map(qualityName).join(', ')}` : 'Making qualities for streaming'
@@ -290,6 +293,7 @@ const small = (label, onclick) => h('button', { class: 'small', onclick }, label
 function bar(label) { return h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': label }, h('div')) }
 function setBar(b, percent) { b.firstChild.style.width = percent + '%'; b.setAttribute('aria-valuenow', Math.floor(percent)) }
 
+export const lineOf = hidden => hidden ? '#/hidden/line' : '#/line'
 function jobs() {
   const there = hid?.open && location.hash === '#/hidden' // what's hidden is named only there
   const out = [...uploads.entries()].filter(([, u]) => !u.hidden || there).map(([key, u]) => ({ key, u }))
@@ -300,7 +304,8 @@ function jobs() {
 }
 
 function showWork() {
-  const list = jobs().filter(j => j.u || !location.hash.startsWith('#/v/')) // a video's own page shows its conversion
+  const own = /^#\/(v\/|(hidden\/)?line$)/.test(location.hash), every = jobs().filter(j => j.u || !own) // those pages show conversions themselves
+  const files = every.filter(j => j.u), rest = every.filter(j => j.v), list = [...files, ...rest.slice(0, 3)]
   $('work').hidden = !list.length
   $('work').replaceChildren(...list.map(({ key, u, v, streams }) => {
     const title = u ? u.title : v.title
@@ -309,7 +314,7 @@ function showWork() {
       : mine(v) && v.status !== 'checking' ? [small('Stop', () => attempt(() => api('POST', `/api/videos/${v.id}/stop`)))] : []
     return h('div', { class: 'job', id: 'job-' + key }, h('p', { class: 'name' }, u ? title : h('a', { href: '#/v/' + v.id }, title)), h('p', { class: 'detail' }),
       h('div', { class: 'buttons' }, buttons), bar(title))
-  }))
+  }), rest.length > 1 ? h('p', { class: 'alljobs' }, h('a', { href: lineOf(location.hash === '#/hidden') }, rest.length > 3 ? `All ${rest.length} conversions` : 'Conversions')) : '')
   for (const { key } of list) showJob(key)
 }
 
@@ -418,7 +423,7 @@ function library(trash) {
     [['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'By title'], ['long', 'Longest first'], ['big', 'Largest first']].map(([v, t]) => h('option', { value: v, selected: v === sort }, t)))
   const rows = [...document.querySelectorAll('.row-of')].map(e => e.scrollLeft), found = words.length && !trash ? saidShelf() : ''
   $('view').replaceChildren(...(words.length || trash || choosing ? [] : shelves()).filter(Boolean),
-    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${count(list.length)}${apart ? `, and ${apart} in series` : ''}${me.guest ? '' : ` · ${size(free)} free on the server`}`), h('div', { class: 'row' }, me.admin && !trash && !words.length ? h('button', { onclick: fromFolder }, 'Add from a folder') : '', me.guest || !list.length || choosing ? '' : h('button', { onclick: () => more.pick(true) }, 'Choose several'), choice)),
+    h('div', { class: 'bargroup' }, h('p', { class: 'quiet' }, trash ? `Deleted for good ${trashDays} days after being put here.` : `${count(list.length)}${apart ? `, and ${apart} in series` : ''}${me.guest ? '' : ` · ${size(free)} free on the server`}`), h('div', { class: 'row' }, me.admin && !trash && !words.length ? h('button', { onclick: fromFolder }, 'Add from a folder') : '', me.guest || !list.length || choosing ? '' : h('button', { onclick: () => more.pick(true) }, 'Choose several'), trash && !choosing && all.some(mine) ? h('button', { class: 'bad', onclick: () => emptyTrash(all.filter(mine)) }, 'Empty the trash') : '', choice)),
     list.length ? h('div', { class: 'grid' }, list.map(v => h('article', { class: 'tile' }, choosing ? more.pickShot(v) : shot(v), h('h3', {}, h('a', { href: '#/v/' + v.id }, v.title)),
       h('p', {}, trash ? `Deleted ${ago(v.deleted)}` : [v.ownerName, ago(v.added), marks(v)].filter(Boolean).join(' · ')),
       likes(v) && !trash ? h('p', {}, likes(v)) : '',
@@ -428,6 +433,12 @@ function library(trash) {
   document.querySelectorAll('.row-of').forEach((e, i) => { e.scrollLeft = rows[i] || 0 })
 }
 
+// emptyTrash deletes all of it that this person may, also what a search leaves out of sight.
+function emptyTrash(list) {
+  const total = list.reduce((n, v) => n + (v.result?.size || v.source?.size || 0), 0), others = [...videos.values()].filter(v => v.deleted).length - list.length
+  confirmThen('Empty the trash?', `${count(list.length)} ${list.length === 1 ? 'is' : 'are'} removed from the server for good${total ? `, which frees about ${size(total)}` : ''}. This can’t be undone.${others ? ' Videos of others stay.' : ''}${hid?.set && !hid.open ? ' What’s in the trash of the hidden section stays: open that first to empty it too.' : ''}`, 'Delete them for good',
+    () => more.each(list, v => api('DELETE', `/api/videos/${v.id}`), () => toast('The trash is empty.')))
+}
 const restore = v => attempt(() => api('POST', `/api/videos/${v.id}/restore`))
 function erase(v) {
   confirmThen('Delete for good?', `“${v.title}” is removed from the server. This can’t be undone.`, 'Delete for good', () => attempt(async () => {
@@ -559,7 +570,7 @@ function watch(v, album, t, room) {
   if (plays !== w.plays || !plays || (streams !== w.streams && (!w.player.used || w.streams))) {
     const same = plays === w.plays && w.player.v, at = same ? w.player.video.currentTime : 0 // the same video, played another way: go on there
     const on = same && !w.player.video.paused
-    if (plays) w.player.show(v, `/media/${v.id}`, { from: at || (room ? 0 : t || begunAt(v)), tv: me.guest ? null : async () => (await api('POST', `/api/videos/${v.id}/tv`)).url, start: clicked || on, onplace: (at, last) => keep(v, at, last), next: () => following(w), help: keysHelp })
+    if (plays) w.player.show(v, `/media/${v.id}`, { from: at || (room ? 0 : t || begunAt(v)), tv: me.guest ? null : async () => (await api('POST', `/api/videos/${v.id}/tv`)).url, start: clicked || on, ontrouble: me.guest ? null : x => api('POST', '/api/trouble', { video: v.id, ...x }).catch(() => {}), onplace: (at, last) => keep(v, at, last), next: () => following(w), help: keysHelp })
     else {
       w.player.stop()
       w.screen.replaceChildren(h('p', {}, v.deleted ? 'This video is in the trash.' : v.status === 'failed' ? 'This video couldn’t be converted.' : 'It can be watched here as soon as it’s converted.'))
@@ -834,7 +845,7 @@ async function share(kind, x) {
 
 const other = v => /HEVC|AV1/.test(v.source?.video || '')
 const originalChoice = () => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'original', checked: localStorage.original !== '0' }), h('span', {}, 'Keep the original quality of HEVC and AV1', h('br'), h('span', { class: 'hint' }, 'Most 4K phone videos are HEVC. Devices that play it get the original, with HDR; others get the converted one. It takes up to twice the room. Not when a smaller size is chosen.')))
-function convertAgain(v) {
+export function convertAgain(v) {
   dialog(h('form', { method: 'dialog', onsubmit: e => { const d = new FormData(e.target); attempt(() => api('POST', `/api/videos/${v.id}/convert`, { maxShort: Number(d.get('max')), ...(other(v) ? { keepOriginal: d.has('original') } : {}) })) } },
     h('h2', {}, 'Convert again'), h('label', {}, 'Picture size', sizeChoice('max', v.maxShort)), other(v) ? originalChoice() : '', v.result ? h('p', { class: 'quiet' }, 'The video can still be watched meanwhile.') : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Convert'))))
@@ -874,6 +885,9 @@ export function render() {
   if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
   if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
   if (location.hash === '#/hidden' && !me.guest) return groups.hiddenPage($('view'))
+  const [, apart, page] = location.hash.match(/^#\/(hidden\/)?(line|doubles)$/) || []
+  if (page && !me.guest && apart && !hid?.open) { history.replaceState(null, '', '#/hidden'); return render() }
+  if (page && !me.guest) return (page === 'line' ? linePage : doublesPage)($('view'), !!apart)
   const [, key, secret] = location.hash.match(/^#\/series\/([^/]+)(\/hidden)?$/) || []
   if (key) return groups.seriesPage($('view'), decodeURIComponent(key), !!secret)
   if (location.hash === '#/shared') { history.replaceState(null, '', '#/'); if (!me.guest) more.takeShared().then(f => f.length ? choose(f) : toast('That didn’t come through. Try sharing it again.')) }
@@ -884,14 +898,14 @@ export function render() {
 }
 
 // swap goes between the hidden section and the other videos while that's open.
-const inHidden = () => /^#\/(hidden|series\/[^/]+\/hidden)$/.test(location.hash) || !!videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden
+const inHidden = () => /^#\/(hidden(\/line|\/doubles)?|series\/[^/]+\/hidden)$/.test(location.hash) || !!videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden
 function swap() { const e = $('swap'), there = inHidden(); e.hidden = !hid?.open; e.textContent = there ? 'All videos' : 'Hidden'; e.href = there ? '#/' : '#/hidden' }
 let wasHidden = false
 
 export async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; one = !!all.one; obs = !!all.obs; canTranslate = all.translate || []
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; one = !!all.one; night = all.night || null; obs = !!all.obs; canTranslate = all.translate || []
   videos.clear(); albums.clear(); places.clear(); rooms.clear(); lives.clear()
   for (const x of all.lives || []) lives.set(x.id, x)
   for (const r of all.rooms || []) rooms.set(r.id, r)
@@ -923,7 +937,7 @@ function signedOut() {
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 // refresh shows what changed, but leaves a page with fields someone may be filling in alone.
-function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/golive'].includes(location.hash)) render() }
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/golive', '#/doubles', '#/hidden/doubles'].includes(location.hash)) render() }
 
 let es
 // A browser may keep a page that's left for a while, and its line with it: over plain http there are only six.
@@ -945,7 +959,7 @@ export function listen() {
     const { id, progress } = JSON.parse(e.data), v = videos.get(id)
     if (!v) return
     v.progress = progress
-    showJob('v' + id)
+    showJob('v' + id); lineMoved(v)
     if (watching?.id === id && busy(v) && watching.state.querySelector('.bar')) {
       watching.state.querySelector('.doing').textContent = doing(v)
       setBar(watching.state.querySelector('.bar'), progress.percent)
@@ -955,7 +969,7 @@ export function listen() {
     const { id, progress } = JSON.parse(e.data), v = videos.get(id)
     if (!v?.streams) return
     v.streams.progress = progress
-    showJob('s' + id)
+    showJob('s' + id); lineMoved(v, true)
     const b = watching?.id === id && making(v) && watching.streamsBox.querySelector('.bar')
     if (b) { setBar(b, progress.percent); watching.streamsBox.querySelector('.doing').textContent = doingStreams(v) }
   })
