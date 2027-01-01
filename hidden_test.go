@@ -132,6 +132,13 @@ func TestHidden(t *testing.T) {
 		if w := s.with(who, cookie, "POST", "/api/known", fmt.Sprintf(`{"files":[{"name":"secret thing.mp4","size":%d}]}`, len(h264(t, "2")))); strings.Contains(w.Body.String(), id) {
 			t.Error("the check for twins tells of it")
 		}
+		var up struct{ ID string }
+		v, _ := s.lib.Get(id)
+		w := s.with(who, cookie, "POST", "/api/uploads", fmt.Sprintf(`{"name":"x.mp4","size":%d,"skip":true,"print":%q}`, v.Source.Size, v.Print))
+		if _ = json.Unmarshal(w.Body.Bytes(), &up); w.Code != 201 || up.ID == "" || v.Print == "" {
+			t.Error("skipping tells of it", w.Code, w.Body)
+		}
+		s.with(who, cookie, "DELETE", "/api/uploads/"+up.ID, "")
 		if w := s.with(who, cookie, "POST", "/api/highlights", `{"title":"x","clips":[{"video":"`+id+`","from":0,"to":1}]}`); w.Code == 201 || strings.Contains(w.Body.String(), "secret") {
 			t.Error("a hidden video in highlights")
 		}
@@ -282,38 +289,6 @@ func TestHiddenLocksItself(t *testing.T) {
 	if l.passWorks(x, "a", true) || n != 0 {
 		t.Error("it stays open")
 	}
-}
-
-func TestKids(t *testing.T) {
-	s, end := open(t, t.TempDir())
-	defer end()
-	const boss = "boss:admins"
-	for _, who := range []string{boss, "kim", "alice"} {
-		s.sees(who)
-	}
-	yes, no := s.upload("alice", "cartoon.mp4", h264(t, "2"), ""), s.upload("alice", "horror.mp4", h264(t, "3"), "")
-	s.until(yes, streamed)
-	s.until(no, streamed)
-	s.must("alice", "PUT", "/api/kids", `{"kids":["kim"]}`, 403, nil)
-	s.must(boss, "PUT", "/api/kids", `{"kids":["boss"]}`, 400, nil)
-	s.must(boss, "PUT", "/api/kids", `{"kids":["kim"]}`, 204, nil)
-	s.must("alice", "PATCH", "/api/videos/"+yes, `{"kids":true}`, 403, nil)
-	s.must(boss, "PATCH", "/api/videos/"+yes, `{"kids":true}`, 200, nil)
-	if x := s.with("kim", "", "GET", "/api/all", "").Body.String(); strings.Contains(x, "horror") || !strings.Contains(x, "cartoon") || !strings.Contains(x, `"kid":true`) {
-		t.Error(x)
-	}
-	s.must("kim", "GET", "/media/"+no+"/video.mp4", "", 404, nil)
-	s.must("kim", "PUT", "/api/hidden", `{"password":"abcdef"}`, 404, nil)
-	own := s.upload("kim", "drawing.mp4", h264(t, "2.5"), "")
-	s.until(own, streamed)
-	s.must("kim", "GET", "/media/"+own+"/picture.jpg", "", 200, nil)
-	s.lib.mu.Lock()
-	s.lib.fresh = []string{no}
-	s.lib.tellFresh()
-	if n := s.lib.people["kim"].News; slices.ContainsFunc(n, func(n News) bool { return strings.Contains(n.Text, "horror") }) {
-		t.Error(n)
-	}
-	s.lib.mu.Unlock()
 }
 
 func TestReadName(t *testing.T) {

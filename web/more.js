@@ -2,7 +2,7 @@
 // downloads, news and notifications.
 import { h, clock, qualityName } from './player.js'
 import { allToSeries } from './groups.js'
-import { hid, kids, one, making, load, api, attempt, toast, dialog, close, confirmThen, whoChoice, whoOf, size, ago, count, shows, mine, mineAlbum, shot, link, videos, albums, me, pushKey, render, watching } from './app.js'
+import { hid, one, making, load, api, attempt, toast, dialog, close, confirmThen, whoChoice, whoOf, size, ago, count, shows, mine, mineAlbum, shot, link, videos, albums, me, pushKey, render, watching } from './app.js'
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 const cancel = (label = 'Cancel') => h('button', { type: 'button', onclick: close }, label)
@@ -39,7 +39,6 @@ export function pickBar(shown, trash) {
       trash ? [button('Put back', () => each(own, v => api('POST', `/api/videos/${v.id}/restore`), () => pick(false)), own.length),
         button('Delete for good', () => confirmThen(`Delete ${count(own.length)} for good?`, `They’re removed from the server. This can’t be undone.${but}`, 'Delete for good', () => each(own, v => api('DELETE', `/api/videos/${v.id}`), () => { pick(false); toast('Deleted.') })), own.length, 'bad')]
         : [button('Album', () => allToAlbum(list), n), button('Series', () => allToSeries(own, each, () => { pick(false); toast('Saved.') }), own.length), button('Who can watch', () => allWho(own, but), own.length),
-          me.admin && kids.length ? button('For kids', () => { const on = !list.every(v => v.kids); each(list, v => api('PATCH', `/api/videos/${v.id}`, { kids: on }), () => { pick(false); toast(on ? 'Kids may watch them now.' : 'Kids may not watch them any more.') }) }, n) : '',
           hid?.set ? button('Hide', () => confirmThen(`Put ${count(own.length)} in the hidden section?`, `They leave their albums, and their links and news go. They’re seen only by who opens the section with its password.${but}`, 'Hide', () => each(own, v => api('PATCH', `/api/videos/${v.id}`, { hidden: true }), () => { pick(false); toast('They’re in the hidden section now.') })), own.length) : '', button('Delete', trashThem, own.length, 'bad')],
       h('button', { onclick: () => pick(false) }, 'Done')))
 }
@@ -123,6 +122,8 @@ export function download(v) {
 }
 
 // ---- the same file twice
+const prints = new WeakMap()
+export const print = f => { if (!prints.has(f)) prints.set(f, fingerprint(f).catch(() => '')); return prints.get(f) } // a file that can't be read says so when it's sent
 async function fingerprint(f) {
   if (!crypto.subtle) return '' // only on https
   const part = 1 << 20, b = await new Blob([`${f.size}\n`, f.slice(0, part), f.slice(Math.max(0, f.size - part))]).arrayBuffer()
@@ -130,8 +131,10 @@ async function fingerprint(f) {
 }
 export async function twins(files) {
   try {
-    const list = await Promise.all(files.map(async f => ({ name: f.name, size: f.size, print: await fingerprint(f) })))
-    return (await api('POST', '/api/known', { files: list })).map(id => videos.get(id))
+    const list = []
+    for (const f of files) list.push({ name: f.name, size: f.size, print: await print(f) })
+    const ids = await api('POST', '/api/known', { files: list })
+    return list.map((x, i) => ({ v: videos.get(ids[i]), copy: x.print ? files[list.findIndex(y => y.print === x.print)] : files[i] }))
   } catch { return [] }
 }
 

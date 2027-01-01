@@ -1,6 +1,6 @@
-// Series with their seasons, the hidden section, and what's for kids.
+// Series with their seasons, and the hidden section.
 import { h, clock, languageName } from './player.js'
-import { api, attempt, toast, dialog, close, confirmThen, shot, link, count, shows, mine, ago, marks, videos, places, people, me, hid, kids, render, load, listen, tile, choose } from './app.js'
+import { api, attempt, toast, dialog, close, confirmThen, shot, link, count, shows, mine, ago, marks, videos, places, people, me, hid, render, load, listen, tile, choose } from './app.js'
 
 const cancel = (label = 'Cancel') => h('button', { type: 'button', onclick: close }, label)
 
@@ -80,7 +80,7 @@ export function introPanel(v, player) {
 
 // ---- the hidden section
 const passwordField = (label, name, hint) => h('label', {}, label, h('input', { type: 'password', name, autocomplete: 'off', required: true, minlength: '4', maxlength: '200' }), hint ? h('span', { class: 'hint' }, hint) : '')
-const mayOpen = chosen => { const list = people.filter(p => p.name !== me.name && !kids.includes(p.name)); return list.length ? h('fieldset', { class: 'people' }, h('legend', {}, 'Who else may open it with the password'), list.map(p => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'may', value: p.name, checked: chosen.includes(p.name) }), p.shown))) : '' }
+const mayOpen = chosen => { const list = people.filter(p => p.name !== me.name); return list.length ? h('fieldset', { class: 'people' }, h('legend', {}, 'Who else may open it with the password'), list.map(p => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'may', value: p.name, checked: chosen.includes(p.name) }), p.shown))) : '' }
 const twice = d => { if (d.get('password') !== d.get('again')) throw new Error('The two passwords aren’t the same.') }
 
 export async function lock() {
@@ -122,21 +122,6 @@ function change() {
     })
   } }, h('h2', {}, 'Hidden section'), mayOpen(hid.people || []), h('details', {}, h('summary', {}, 'Change the password'), h('div', { class: 'inner' }, [['The password now', 'old'], ['New password', 'password'], ['The same again', 'again']].map(([t, n]) => { const f = passwordField(t, n); f.querySelector('input').required = false; return f }))),
     h('div', { class: 'buttons' }, cancel(), h('button', { class: 'main' }, 'Save'))))
-}
-
-// ---- kids
-export function kidsPage(view) {
-  document.title = 'Kids · Reelhouse'
-  const others = people.filter(p => p.name !== me.name), words = document.getElementById('search').value.toLowerCase().split(/\s+/).filter(Boolean)
-  const list = [...videos.values()].filter(v => shows(v) && !v.hidden && words.every(w => v.title.toLowerCase().includes(w))).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }))
-  const total = h('h2'), tell = () => { total.textContent = `What they may watch (${list.filter(v => videos.get(v.id)?.kids).length} of ${list.length})` }
-  tell()
-  view.replaceChildren(h('div', { class: 'storage' }, h('h1', {}, 'Kids'), h('p', { class: 'quiet' }, 'A child sees only the videos you allow here, and the ones they upload themselves.'),
-    h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); const k = new FormData(e.target).getAll('kid'); attempt(async () => { await api('PUT', '/api/kids', { kids: k }); toast('Saved.'); load() }) } }, h('h2', {}, 'Who’s a child'),
-      others.length ? [h('div', { class: 'names' }, others.map(p => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'kid', value: p.name, checked: kids.includes(p.name) }), p.shown))), h('p', { class: 'hint' }, 'It does nothing for admins: they see everything.'), h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'))]
-        : h('p', { class: 'quiet' }, 'Nobody else has opened Reelhouse yet. A child can be chosen once they have.')),
-    h('section', { class: 'panel' }, total, list.length ? h('div', { class: 'allowed' }, list.map(v => h('label', { class: 'check pick' }, h('input', { type: 'checkbox', checked: !!v.kids, onchange: async e => { const box = e.target, x = await attempt(() => api('PATCH', `/api/videos/${v.id}`, { kids: box.checked })); if (x) videos.set(x.id, x); else box.checked = !box.checked; tell() } }),
-      v.picture ? h('img', { src: `/media/${v.id}/picture.jpg?v=${v.picture}`, alt: '', loading: 'lazy' }) : h('i'), h('span', {}, v.title)))) : h('p', { class: 'quiet' }, 'No videos.'))))
 }
 
 // ---- subtitles in other languages

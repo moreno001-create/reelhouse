@@ -53,9 +53,6 @@ func (v *Video) seenBy(p Person) bool {
 	if v.Hidden && !p.Open {
 		return false
 	}
-	if p.Kid && !v.Kids && v.Owner != p.Name {
-		return false
-	}
 	if p.Guest {
 		return p.Public && !v.Private && len(v.Only) == 0 && v.Deleted == nil && v.Result != nil
 	}

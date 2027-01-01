@@ -32,6 +32,8 @@ type Upload struct {
 	Album        string    `json:"album,omitempty"` // put it in this one when it's in
 	Owner        string    `json:"owner"`
 	OwnerName    string    `json:"ownerName"`
+	Print        string    `json:"print,omitempty"` // what the page found, when it could
+	Skip         bool      `json:"skip,omitempty"`  // leave it out when there's a video of the same file
 	Started      time.Time `json:"started"`
 	Got          int64     `json:"got"`
 
@@ -60,19 +62,25 @@ func (l *Library) openUploads() {
 	}
 }
 
-func (l *Library) StartUpload(u *Upload) error {
+// StartUpload says what the file is the same as when that's why it isn't wanted.
+func (l *Library) StartUpload(u *Upload, p Person) (*Twin, error) {
 	u.Name = filepath.Base(strings.ReplaceAll(u.Name, "\\", "/"))
 	if u.Size <= 0 {
-		return errors.New("that file is empty")
+		return nil, errors.New("that file is empty")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if u.Skip {
+		if t := l.double(p, u.Name, u.Size, u.Print); t != nil {
+			return t, nil
+		}
+	}
 	var coming int64 // what other uploads still need
 	for _, x := range l.uploads {
 		coming += x.Size - x.Got
 	}
 	if free := freeSpace(l.dir); free < u.Size+coming+l.minFree {
-		return fmt.Errorf("there isn't enough room for it: %s is free, and %s of that is kept free for the server's other apps",
+		return nil, fmt.Errorf("there isn't enough room for it: %s is free, and %s of that is kept free for the server's other apps",
 			sizeText(free-coming), sizeText(l.minFree))
 	}
 	u.ID, u.Started, u.Got = newID(), time.Now(), 0
@@ -81,14 +89,14 @@ func (l *Library) StartUpload(u *Upload) error {
 	}
 	f, err := os.OpenFile(l.uploadPath(u.ID, ".part"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	f.Close()
 	if err := writeJSONFile(l.uploadPath(u.ID, ".json"), u); err != nil {
-		return err
+		return nil, err
 	}
 	l.uploads[u.ID] = u
-	return nil
+	return nil, nil
 }
 
 func titleFrom(file string) string {
@@ -124,23 +132,24 @@ func (l *Library) UploadsOf(p Person) []*Upload {
 // errOffset says a piece doesn't start where the file ends.
 var errOffset = errors.New("that piece doesn't follow the last one")
 
-// Piece adds a piece that starts at offset. It says how much there is now, and whether that was all of it.
-func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done bool, err error) {
+// Piece adds a piece that starts at offset. It says how much there is now, and whether that was all of it. A file that
+// turns out to be here already is left out again, when that was asked for.
+func (l *Library) Piece(u *Upload, p Person, offset int64, r io.Reader) (got int64, done bool, twin *Twin, err error) {
 	u.busy.Lock()
 	defer u.busy.Unlock()
 	if u.gone {
-		return u.Got, false, errNotFound
+		return u.Got, false, nil, errNotFound
 	}
 	if offset != u.Got {
-		return u.Got, false, errOffset
+		return u.Got, false, nil, errOffset
 	}
 	f, err := os.OpenFile(l.uploadPath(u.ID, ".part"), os.O_WRONLY, 0o640)
 	if err != nil {
-		return u.Got, false, err
+		return u.Got, false, nil, err
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		f.Close()
-		return u.Got, false, err
+		return u.Got, false, nil, err
 	}
 	n, err := io.Copy(f, io.LimitReader(r, u.Size-offset))
 	if cerr := f.Close(); err == nil {
@@ -150,18 +159,28 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 	defer l.mu.Unlock()
 	u.Got += n // also when the connection broke: what came in counts
 	if err != nil || u.Got < u.Size {
-		return u.Got, false, err
+		return u.Got, false, nil, err
+	}
+	print := fingerprint(l.uploadPath(u.ID, ".part"))
+	if u.Skip {
+		if v := l.twin(p, u.Name, u.Size, print); v != nil && v.here() {
+			u.gone = true
+			delete(l.uploads, u.ID)
+			_ = os.Remove(l.uploadPath(u.ID, ".part"))
+			_ = os.Remove(l.uploadPath(u.ID, ".json"))
+			return u.Got, true, &Twin{ID: v.ID, Title: v.Title}, nil
+		}
 	}
 	// All there: it becomes a video.
 	if err := os.MkdirAll(filepath.Join(l.dir, "videos", u.ID), 0o750); err != nil {
-		return u.Got, false, err
+		return u.Got, false, nil, err
 	}
 	if err := os.Rename(l.uploadPath(u.ID, ".part"), l.path(u.ID, "source")); err != nil {
-		return u.Got, false, err
+		return u.Got, false, nil, err
 	}
 	u.gone = true
 	delete(l.uploads, u.ID)
-	l.add(&Video{ID: u.ID, Print: fingerprint(l.path(u.ID, "source")), Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
+	l.add(&Video{ID: u.ID, Print: print, Title: u.Title, Owner: u.Owner, OwnerName: u.OwnerName, File: u.Name, Added: time.Now(), Status: Checking,
 		MaxShort: u.MaxShort, One: u.One, KeepSource: u.KeepSource, KeepOriginal: u.KeepOriginal, Private: u.Private, Only: u.Only, Hidden: u.Hidden, HasSource: true})
 	if a := l.albums[u.Album]; a != nil && (a.Open || a.Owner == u.Owner || u.admin) {
 		l.addTo(a, u.ID)
@@ -169,7 +188,7 @@ func (l *Library) Piece(u *Upload, offset int64, r io.Reader) (got int64, done b
 		l.tellAlbum(a)
 	}
 	_ = os.Remove(l.uploadPath(u.ID, ".json"))
-	return u.Got, true, nil
+	return u.Got, true, nil, nil
 }
 
 func (l *Library) CancelUpload(u *Upload) {

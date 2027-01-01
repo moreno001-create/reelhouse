@@ -21,7 +21,6 @@ import (
 
 // Settings are what admins choose for the whole site.
 type Settings struct {
-	Kids   []string    `json:"kids,omitempty"` // they only see the videos marked for kids, and their own
 	Hidden *HiddenLock `json:"hidden,omitempty"`
 	One    bool        `json:"one,omitempty"` // new videos get no smaller copies, unless whoever adds them says so
 }
@@ -57,18 +56,12 @@ func (l *Library) saveSettings() error {
 	return writeJSONFile(filepath.Join(l.dir, "settings.json"), l.settings)
 }
 
-func (l *Library) isKid(name string) bool {
-	l.setMu.Lock()
-	defer l.setMu.Unlock()
-	return slices.Contains(l.settings.Kids, name)
-}
-
 // mayHide says whether someone may open the hidden section, or for an admin set it up when there's none yet.
 func (l *Library) mayHide(p Person) (may, set bool) {
 	l.setMu.Lock()
 	defer l.setMu.Unlock()
 	h := l.settings.Hidden
-	if p.Guest || p.Kid {
+	if p.Guest {
 		return false, false
 	}
 	if h == nil {
@@ -248,7 +241,6 @@ func (s *Server) setHidden(w http.ResponseWriter, r *http.Request, p Person) err
 		l.mu.Lock()
 		people = l.known(append(people, *in.People...))
 		l.mu.Unlock()
-		people = slices.DeleteFunc(people, func(n string) bool { return n != p.Name && l.isKid(n) })
 		if !slices.Contains(people, p.Name) {
 			people = append(people, p.Name)
 		}
@@ -305,7 +297,7 @@ func (l *Library) hiddenFor(p Person) any {
 
 // hide puts a video in the hidden section: what leads to it from outside is taken away (called with the lock held).
 func (l *Library) hide(v *Video) {
-	v.Hidden, v.Kids, v.Share = true, false, nil
+	v.Hidden, v.Share = true, nil
 	for _, a := range l.albums {
 		if slices.Contains(a.Videos, v.ID) {
 			a.Videos = slices.DeleteFunc(slices.Clone(a.Videos), func(x string) bool { return x == v.ID })
@@ -348,45 +340,3 @@ func (v *Video) cached(as string) string {
 }
 
 var errLocked = problem{http.StatusForbidden, "open the hidden section first"}
-
-// ---- kids
-
-func (s *Server) setKids(w http.ResponseWriter, r *http.Request, p Person) error {
-	if !p.Admin {
-		return problem{http.StatusForbidden, "only admins can choose who the kids are"}
-	}
-	var in struct{ Kids []string }
-	if err := read(w, r, &in); err != nil {
-		return err
-	}
-	if slices.Contains(in.Kids, p.Name) {
-		return errors.New("you can't make yourself one of the kids")
-	}
-	l := s.lib
-	l.mu.Lock()
-	kids := l.known(in.Kids)
-	l.setMu.Lock()
-	before := l.settings.Kids
-	l.settings.Kids = kids
-	err := l.saveSettings()
-	if err != nil {
-		l.settings.Kids = before
-	}
-	l.setMu.Unlock()
-	if err == nil {
-		for _, name := range kids {
-			if !slices.Contains(before, name) {
-				l.people[name].News = nil // it may be about videos that aren't for them
-			}
-		}
-		l.savePeople()
-	}
-	l.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	l.dropPasses(func(_ string, x *hiddenPass) bool { return slices.Contains(kids, x.name) })
-	l.events.Cut(func(q Person) bool { return slices.Contains(before, q.Name) != slices.Contains(kids, q.Name) })
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}

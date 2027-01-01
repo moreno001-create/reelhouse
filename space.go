@@ -97,22 +97,49 @@ func fingerprint(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// twin finds a video made from the same file that p may see: by its fingerprint, or for older videos by name and size
-// (called with the lock held).
+// twin finds a video made from the same file that p may see: by its fingerprint, or for older videos by name and size.
+// One that can be watched, or soon, comes before one in the trash or that couldn't be converted (called with the lock held).
 func (l *Library) twin(p Person, name string, size int64, print string) *Video {
+	var gone *Video
 	for _, v := range l.videos {
 		if !v.seenBy(p) {
 			continue
 		}
+		same := v.Source != nil && v.Source.Size == size && v.File == name
 		if v.Print != "" && print != "" {
-			if v.Print == print {
-				return v
-			}
-		} else if v.Source != nil && v.Source.Size == size && v.File == name {
+			same = v.Print == print
+		}
+		if same && v.here() {
 			return v
+		}
+		if same {
+			gone = v
+		}
+	}
+	return gone
+}
+
+// here says whether adding its file again would be for nothing.
+func (v *Video) here() bool { return v.Deleted == nil && v.Status != Failed }
+
+// double is what makes adding a file again needless: a video, or someone's own upload that's still coming in
+// (called with the lock held).
+func (l *Library) double(p Person, name string, size int64, print string) *Twin {
+	if v := l.twin(p, name, size, print); v != nil && v.here() {
+		return &Twin{ID: v.ID, Title: v.Title}
+	}
+	for _, u := range l.uploads {
+		if print != "" && u.Print == print && u.Owner == p.Name && (!u.Hidden || p.Open) {
+			return &Twin{Title: u.Title}
 		}
 	}
 	return nil
+}
+
+// Twin is what a skipped file is the same as. An upload has no id here.
+type Twin struct {
+	ID    string `json:"id,omitempty"`
+	Title string `json:"title"`
 }
 
 func (s *Server) known(w http.ResponseWriter, r *http.Request, p Person) error {

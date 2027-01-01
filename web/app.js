@@ -10,7 +10,7 @@ export const videos = new Map()   // id -> video
 const uploads = new Map()  // key -> upload under way or unfinished in this page
 export const albums = new Map()   // id -> album
 export const places = new Map()   // video id -> how far this person is: {at, of, done, when}
-export let people = [], hid = null, kids = [], one = false, obs = false // who can be chosen; what's known of the hidden section; who's a child (for admins); whether new videos get one size only
+export let people = [], hid = null, one = false, obs = false // who can be chosen; what's known of the hidden section; whether new videos get one size only
 let canWrite = false, canTranslate = [] // whether the server can write subtitles, and in which other languages
 export let me = {}, watching = null, pushKey = ''
 let free = 0, trashDays = 14, sort = localStorage.sort || 'new'
@@ -52,7 +52,7 @@ export const making = v => !v.deleted && v.status === 'ready' && ['queued', 'mak
 export const mine = v => !me.guest && (v.owner === me.name || me.admin)
 const works = sh => sh && (!sh.ends || new Date(sh.ends) > Date.now())
 const who = name => name === me.name ? 'you' : people.find(p => p.name === name)?.shown || name
-export const marks = v => me.guest ? '' : [v.only?.length ? 'only for ' + (v.only.map(who).filter(n => n !== 'you' || v.owner !== me.name).join(', ')) : v.private && me.public ? 'only people with an account' : '', works(v.share) ? 'shared with a link' : '', v.kids && kids.length && me.admin ? 'for kids' : ''].filter(Boolean).join(' · ')
+export const marks = v => me.guest ? '' : [v.only?.length ? 'only for ' + (v.only.map(who).filter(n => n !== 'you' || v.owner !== me.name).join(', ')) : v.private && me.public ? 'only people with an account' : '', works(v.share) ? 'shared with a link' : ''].filter(Boolean).join(' · ')
 const likes = v => [v.hearts?.length ? `♥ ${v.hearts.length}` : '', v.comments?.length ? `${v.comments.length} ${v.comments.length === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' · ')
 export const shows = v => v && !v.deleted && v.result
 export const mineAlbum = a => !me.guest && (a.owner === me.name || me.admin)
@@ -154,12 +154,10 @@ export function choose(files) {
   showWork(); pump()
   if (!fresh.length) return
   const names = fresh.map(f => h('input', { type: 'text', value: f.name.replace(/\.[^.]+$/, '').replaceAll('_', ' '), maxlength: '200', required: true, 'aria-label': `Title for ${f.name}` }))
-  const total = fresh.reduce((n, f) => n + f.size, 0), notes = fresh.map(() => h('p', { class: 'twin', hidden: true })), skip = fresh.map(() => false)
-  more.twins(fresh).then(list => list.forEach((v, i) => {
-    if (!v) return
-    skip[i] = true
-    notes[i].replaceChildren(`This one is here already: “${v.title}”${v.deleted ? ', in the trash' : ''}. `, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: e => { skip[i] = e.target.checked } }), 'Skip it'))
-    notes[i].hidden = false
+  const total = fresh.reduce((n, f) => n + f.size, 0), notes = fresh.map(() => h('p', { class: 'twin', hidden: true }))
+  more.twins(fresh).then(list => list.forEach(({ v, copy }, i) => {
+    notes[i].textContent = v ? `This one is here already: “${v.title}”${v.deleted ? ', in the trash' : v.status === 'failed' ? ', but it couldn’t be converted' : ''}.` : copy !== fresh[i] ? `The same as ${copy.name}.` : ''
+    notes[i].hidden = !notes[i].textContent
   }))
   const secret = hid?.open && location.hash.startsWith('#/hidden')
   dialog(h('form', { method: 'dialog', onsubmit: e => {
@@ -167,17 +165,26 @@ export function choose(files) {
     let audience
     try { audience = { ...whoOf(d), hidden: d.has('hidden') } } catch (x) { e.preventDefault(); return toast(x.message) }
     localStorage.maxShort = d.get('max'); localStorage.original = d.has('original') ? '1' : '0'
-    fresh.forEach((f, i) => skip[i] || uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
-      maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), album: d.get('album') || '', ...audience, state: 'waiting' }))
+    fresh.forEach((f, i) => uploads.set('n' + ++serial, { file: f, name: f.name, size: f.size, modified: f.lastModified, title: names[i].value, got: 0,
+      maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), album: d.get('album') || '', skip: d.has('skip'), ...audience, state: 'waiting' }))
     showWork(); pump()
   } }, h('h2', {}, fresh.length > 1 ? `Upload ${fresh.length} videos (${size(total)})` : `Upload a video (${size(total)})`),
-    h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))),
+    h('label', {}, fresh.length > 1 ? 'Titles' : 'Title', h('div', { class: 'chosen' }, names.map((n, i) => h('div', {}, n, notes[i])))), skipChoice(),
     h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0)), h('span', { class: 'hint' }, 'A smaller size takes less room and starts faster away from home.')), copiesChoice(), originalChoice(),
     hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: secret }), 'Put it in the hidden section') : '', whoChoice(), secret ? '' : albumChoice(),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Keep the uploaded file too', h('br'),
       h('span', { class: 'hint' }, 'You can then download it, or convert it again at another size. It takes extra room.'))),
     total > free ? h('p', { class: 'error' }, `Only ${size(free)} is free on the server.`) : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Upload'))))
+}
+
+const skipChoice = () => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'skip', checked: true }), h('span', {}, 'Skip videos that are here already', h('br'),
+  h('span', { class: 'hint' }, 'Exactly the same file, whatever its name. One in the trash doesn’t count.')))
+let skipped = []
+// skip leaves an upload out because its video is here already.
+function skip(u, twin) {
+  skipped.push(u.title)
+  toast(skipped.length > 1 ? `${skipped.length} videos were skipped: they’re here already.` : `“${u.title}” was skipped: it’s here already${twin.title !== u.title ? `, as “${twin.title}”` : ''}.`)
 }
 
 function pump() {
@@ -196,7 +203,13 @@ async function send(key, u) {
   let tries = 0
   while (u.state === 'sending') {
     try {
-      if (!u.id) u.id = (await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, one: u.one, keepSource: u.keepSource, keepOriginal: u.keepOriginal, private: u.private, only: u.only, hidden: u.hidden, album: u.album })).id
+      if (!u.id) {
+        const print = u.skip ? await more.print(u.file) : ''
+        if (u.state !== 'sending') break
+        const r = await api('POST', '/api/uploads', { name: u.name, size: u.size, modified: u.modified, title: u.title, maxShort: u.maxShort, one: u.one, keepSource: u.keepSource, keepOriginal: u.keepOriginal, private: u.private, only: u.only, hidden: u.hidden, album: u.album, print, skip: u.skip })
+        if (r.twin) { skip(u, r.twin); u.done = true; break }
+        u.id = r.id
+      }
       if (u.state !== 'sending') break
       if (tries) { // after a hiccup, the server says how much it has
         const s = await api('GET', `/api/uploads/${u.id}`)
@@ -205,7 +218,7 @@ async function send(key, u) {
       }
       const r = await piece(u)
       u.got = r.got; tries = 0; u.error = ''
-      if (r.done) { u.done = true; break }
+      if (r.done) { if (r.twin) skip(u, r.twin); u.done = true; break }
     } catch (e) {
       if (u.state !== 'sending') break
       if (e.status === 409) { u.got = e.body.got; continue }
@@ -218,6 +231,7 @@ async function send(key, u) {
   }
   if (u.done) uploads.delete(key)
   if (u.state === 'cancelled') { uploads.delete(key); if (u.id) attempt(() => api('DELETE', `/api/uploads/${u.id}`)) }
+  if (!uploads.size) skipped = []
   showWork(); pump()
 }
 
@@ -741,16 +755,20 @@ async function fromFolder() {
   const where = h('p', {}, 'Put videos in this folder on the server, then add them here. They’re moved, not copied.')
   if (!ready.length) return dialog(h('h2', {}, 'Add from a folder'), where, h('p', {}, h('code', {}, x.folder)), h('p', { class: 'quiet' }, x.files.length ? `${count(x.files.length)} in it, still being copied. Try again in a moment.` : 'It’s empty now.'),
     h('div', { class: 'buttons' }, h('button', { onclick: close }, 'Close'), h('button', { class: 'main', onclick: fromFolder }, 'Look again')))
+  const double = f => f.twin && !f.gone || f.copy
+  const same = f => f.twin ? ` · here already: “${f.twin}”${f.gone ? ', in the trash or not converted' : ''}` : f.copy ? ` · the same as ${f.copy}` : ''
+  const boxes = ready.map(f => [f, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !double(f), disabled: !!double(f) })]), skipAll = skipChoice()
+  skipAll.firstChild.onchange = e => { for (const [f, box] of boxes) if (double(f)) { box.disabled = e.target.checked; box.checked = !e.target.checked } }
   dialog(h('form', { method: 'dialog', onsubmit: e => {
     e.preventDefault()
     const d = new FormData(e.target)
     attempt(async () => {
       const files = d.getAll('f')
-      if (!files.length) throw new Error('Choose at least one video.')
-      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), albums: d.has('albums'), hidden: d.has('hidden'), ...whoOf(d) })
-      close(); toast(`${count(r.added)} added. They’re converted one after another.`)
+      if (!files.length) throw new Error(ready.every(f => double(f)) && d.has('skip') ? 'They’re all here already.' : 'Choose at least one video.')
+      const r = await api('POST', '/api/import', { files, maxShort: Number(d.get('max')), one: !d.has('copies'), keepSource: d.has('keep'), keepOriginal: d.has('original'), albums: d.has('albums'), skip: d.has('skip'), hidden: d.has('hidden'), ...whoOf(d) })
+      close(); toast((r.added ? `${count(r.added)} added. They’re converted one after another.` : 'Nothing was added.') + (r.skipped ? ` ${count(r.skipped)} skipped: here already. The files are still in the folder.` : ''))
     })
-  } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, ready.map(f => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'f', value: f.path, checked: !f.twin }), h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), f.twin ? ` · here already: “${f.twin}”` : ''))))),
+  } }, h('h2', {}, `Add from a folder (${count(ready.length)})`), where, h('p', {}, h('code', {}, x.folder)), h('div', { class: 'chosen' }, boxes.map(([f, box]) => h('label', { class: 'check' }, box, h('span', {}, f.path, ' ', h('span', { class: 'hint' }, size(f.size), same(f)))))), skipAll,
     foldered ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'albums', checked: true }), 'Make an album of each folder') : '',
     h('label', {}, 'Picture size', sizeChoice('max', Number(localStorage.maxShort || 0))), copiesChoice(), originalChoice(), whoChoice(), hid?.open ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden' }), 'Put them in the hidden section') : '',
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep' }), 'Keep the original files too'),
@@ -830,14 +848,13 @@ function edit(v) {
     attempt(async () => {
       const who = whoOf(d), away = d.has('hidden') && !v.hidden
       if (d.has('picture')) await api('POST', `/api/videos/${v.id}/picture`, { at }) // first: it may be out of sight after this
-      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), ...who, ...groups.seriesFrom(d, v), ...(hid?.set ? { hidden: d.has('hidden') } : {}), ...(me.admin && d.has('hasKids') ? { kids: d.has('kids') } : {}) })
+      await api('PATCH', `/api/videos/${v.id}`, { title: d.get('title'), description: d.get('description'), ...who, ...groups.seriesFrom(d, v), ...(hid?.set ? { hidden: d.has('hidden') } : {}) })
       close()
       if (away) { if (!hid.open) location.hash = '#/'; toast('It’s in the hidden section now.') }
     })
   } }, h('h2', {}, 'Edit video'), h('label', {}, 'Title', h('input', { type: 'text', name: 'title', value: v.title, maxlength: '200', required: true })),
     h('label', {}, 'Description', h('textarea', { name: 'description', rows: '5', maxlength: '5000' }, v.description)),
     whoChoice(v), groups.seriesFields(v),
-    me.admin && kids.length && !v.hidden ? h('label', { class: 'check' }, h('input', { type: 'hidden', name: 'hasKids', value: '1' }), h('input', { type: 'checkbox', name: 'kids', checked: !!v.kids }), 'Kids may watch it') : '',
     hid?.set ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'hidden', checked: !!v.hidden }), h('span', {}, 'In the hidden section', h('br'), h('span', { class: 'hint' }, 'It leaves its albums, and its link and news go. It’s seen only by who opens the section.'))) : '',
     player ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'picture' }), h('span', {}, `Use the picture at ${clock(at)} as its cover`, h('br'), h('span', { class: 'hint' }, 'To choose another, pause the video there first.'))) : '',
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'main' }, 'Save'))))
@@ -857,7 +874,6 @@ export function render() {
   if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
   if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
   if (location.hash === '#/hidden' && !me.guest) return groups.hiddenPage($('view'))
-  if (location.hash === '#/kids' && me.admin) return groups.kidsPage($('view'))
   const [, key, secret] = location.hash.match(/^#\/series\/([^/]+)(\/hidden)?$/) || []
   if (key) return groups.seriesPage($('view'), decodeURIComponent(key), !!secret)
   if (location.hash === '#/shared') { history.replaceState(null, '', '#/'); if (!me.guest) more.takeShared().then(f => f.length ? choose(f) : toast('That didn’t come through. Try sharing it again.')) }
@@ -875,7 +891,7 @@ let wasHidden = false
 export async function load() {
   const all = await api('GET', '/api/all')
   me = all.me; free = all.free || 0; trashDays = all.trashDays
-  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; kids = all.kids || []; one = !!all.one; obs = !!all.obs; canTranslate = all.translate || []
+  people = all.people || []; canWrite = !!all.subtitles; pushKey = all.pushKey || ''; hid = all.hidden || null; one = !!all.one; obs = !!all.obs; canTranslate = all.translate || []
   videos.clear(); albums.clear(); places.clear(); rooms.clear(); lives.clear()
   for (const x of all.lives || []) lives.set(x.id, x)
   for (const r of all.rooms || []) rooms.set(r.id, r)
@@ -886,7 +902,6 @@ export async function load() {
   if (mini && !videos.has(mini.id)) shutMini() // it was locked
   $('lock').hidden = !hid?.open; swap(); wasHidden = inHidden()
   $('tohidden').hidden = !hid
-  $('tokids').hidden = !me.admin
   const known = new Set([...uploads.values()].map(u => u.id))
   for (const u of all.uploads || []) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
   $('upload').hidden = $('more').hidden = $('bell').hidden = me.guest
@@ -908,7 +923,7 @@ function signedOut() {
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 // refresh shows what changed, but leaves a page with fields someone may be filling in alone.
-function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/kids', '#/golive'].includes(location.hash)) render() }
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/golive'].includes(location.hash)) render() }
 
 let es
 // A browser may keep a page that's left for a while, and its line with it: over plain http there are only six.

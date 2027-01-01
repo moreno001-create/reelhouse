@@ -55,7 +55,7 @@ const maxNews = 40
 func (l *Library) notify(v *Video, kind, by, text, link string, to []string) {
 	told := false
 	for name, m := range l.people {
-		if name == by || to != nil && !slices.Contains(to, name) || slices.Contains(m.Quiet, kind) || !v.seenBy(Person{Name: name, Kid: l.isKid(name)}) {
+		if name == by || to != nil && !slices.Contains(to, name) || slices.Contains(m.Quiet, kind) || !v.seenBy(Person{Name: name}) {
 			continue
 		}
 		n := News{ID: newID(), Kind: kind, Text: text, Link: link, When: time.Now()}
@@ -103,7 +103,7 @@ func (l *Library) tellFresh() {
 		for name := range l.people {
 			var list []*Video // the ones this person may watch
 			for _, v := range all {
-				if name != owner && v.seenBy(Person{Name: name, Kid: l.isKid(name)}) {
+				if name != owner && v.seenBy(Person{Name: name}) {
 					list = append(list, v)
 				}
 			}

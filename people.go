@@ -79,15 +79,6 @@ func (l *Library) placesFor(m *Member, p Person) map[string]Place {
 	return out
 }
 
-func (l *Library) kidsFor(p Person) []string {
-	l.setMu.Lock()
-	defer l.setMu.Unlock()
-	if !p.Admin {
-		return nil
-	}
-	return append([]string{}, l.settings.Kids...)
-}
-
 // known keeps the names of people who have opened Reelhouse, each once.
 func (l *Library) known(names []string) []string {
 	var out []string

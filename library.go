@@ -31,20 +31,20 @@ const (
 // Video is one video: its folder (videos/<id>) holds video.json, source (what was uploaded), video.mp4 (what plays),
 // picture.jpg, and hls (the same in several qualities).
 type Video struct {
-	ID           string     `json:"id"`
-	Title        string     `json:"title"`
-	Description  string     `json:"description"`
-	Owner        string     `json:"owner"`
-	OwnerName    string     `json:"ownerName"`
-	File         string     `json:"file"` // what it was called when it was uploaded
-	Added        time.Time  `json:"added"`
-	Recorded     *time.Time `json:"recorded,omitempty"`
-	Status       string     `json:"status"`
-	Error        string     `json:"error,omitempty"`
-	MaxShort     int        `json:"maxShort"`          // 1080 for "at most 1080p", 0 to keep its size
-	Private      bool       `json:"private"`           // only for people with an account, also when the site is open to anyone
-	Only         []string   `json:"only,omitempty"`    // only for these people (and its owner and admins), empty for everyone
-	Kids         bool       `json:"kids,omitempty"`    // an admin said it's for kids too
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Owner       string     `json:"owner"`
+	OwnerName   string     `json:"ownerName"`
+	File        string     `json:"file"` // what it was called when it was uploaded
+	Added       time.Time  `json:"added"`
+	Recorded    *time.Time `json:"recorded,omitempty"`
+	Status      string     `json:"status"`
+	Error       string     `json:"error,omitempty"`
+	MaxShort    int        `json:"maxShort"`       // 1080 for "at most 1080p", 0 to keep its size
+	Private     bool       `json:"private"`        // only for people with an account, also when the site is open to anyone
+	Only        []string   `json:"only,omitempty"` // only for these people (and its owner and admins), empty for everyone
+
 	Hidden       bool       `json:"hidden,omitempty"`  // in the hidden section: see hidden.go
 	Share        *Share     `json:"share,omitempty"`   // the link that opens it without an account
 	Trim         *Trim      `json:"trim,omitempty"`    // the part to keep

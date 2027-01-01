@@ -21,6 +21,8 @@ type waitingFile struct {
 	Path string `json:"path"` // in the import folder, with /
 	Size int64  `json:"size"`
 	Twin string `json:"twin,omitempty"` // the title of a video made from the same file
+	Gone bool   `json:"gone,omitempty"` // that one is in the trash, or couldn't be converted
+	Copy string `json:"copy,omitempty"` // the same file, earlier in this list
 	Busy bool   `json:"busy"`           // changed a moment ago: it may still be being copied
 }
 
@@ -65,24 +67,41 @@ func (s *Server) importList(w http.ResponseWriter, _ *http.Request, p Person) er
 	if err := adminOnly(p); err != nil {
 		return err
 	}
-	files := s.lib.waiting()
+	l, files := s.lib, s.lib.waiting()
+	sizes, first := map[int64]int{}, map[string]string{}
+	for _, f := range files {
+		sizes[f.Size]++
+	}
+	l.mu.Lock()
+	for _, v := range l.videos {
+		if v.Source != nil {
+			sizes[v.Source.Size]++
+		}
+	}
+	l.mu.Unlock()
 	for i := range files {
-		f, print := &files[i], ""
-		full := filepath.Join(s.lib.dir, "import", filepath.FromSlash(f.Path))
-		s.lib.mu.Lock()
-		for _, v := range s.lib.videos {
-			if v.Source != nil && v.Source.Size == f.Size { // only then is it worth reading
-				print = fingerprint(full)
-				break
+		f := &files[i]
+		if f.Busy || sizes[f.Size] < 2 { // only files of the same size are worth reading
+			continue
+		}
+		print := fingerprint(l.importPath(f.Path))
+		l.mu.Lock()
+		if v := l.twin(p, path.Base(f.Path), f.Size, print); v != nil {
+			f.Twin, f.Gone = v.Title, !v.here()
+		}
+		l.mu.Unlock()
+		if print != "" {
+			if f.Copy = first[print]; f.Copy == "" {
+				first[print] = f.Path
 			}
 		}
-		if v := s.lib.twin(p, path.Base(f.Path), f.Size, print); v != nil {
-			f.Twin = v.Title
-		}
-		s.lib.mu.Unlock()
 	}
 	reply(w, http.StatusOK, map[string]any{"files": files, "folder": cmp.Or(os.Getenv("REELHOUSE_IMPORT_SHOWN"), "import, in Reelhouse's data folder")})
 	return nil
+}
+
+func (l *Library) importPath(name string) string {
+	return filepath.Join(l.dir, "import", filepath.FromSlash(name))
 }
 
 func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) error {
@@ -104,20 +123,30 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 	if in.Hidden && !p.Open {
 		return errLocked
 	}
-	l, added, one := s.lib, 0, s.lib.oneSize(in.One)
+	l, added, skipped, one := s.lib, 0, 0, s.lib.oneSize(in.One)
 	var trouble error
 	for _, f := range l.waiting() { // only what's really there, whatever was asked for
 		if !slices.Contains(in.Files, f.Path) || f.Busy {
 			continue
 		}
-		name := path.Base(f.Path)
+		name, full := path.Base(f.Path), l.importPath(f.Path)
+		print := fingerprint(full)
+		if in.Skip { // the ones added a moment ago count too, so of two copies one gets in
+			l.mu.Lock()
+			twin := l.double(p, name, f.Size, print)
+			l.mu.Unlock()
+			if twin != nil {
+				skipped++ // it stays in the folder
+				continue
+			}
+		}
 		v := &Video{ID: newID(), Title: clip(titleFrom(name), 200), Owner: p.Name, OwnerName: p.Shown, File: name, Added: time.Now(), Status: Checking,
 			MaxShort: in.MaxShort, One: one, KeepSource: in.KeepSource, KeepOriginal: in.KeepOriginal, Private: in.Private, Hidden: in.Hidden, HasSource: true}
 		if err := os.Mkdir(filepath.Join(l.dir, "videos", v.ID), 0o750); err != nil {
 			return err
 		}
-		v.Print = fingerprint(filepath.Join(l.dir, "import", filepath.FromSlash(f.Path)))
-		if err := os.Rename(filepath.Join(l.dir, "import", filepath.FromSlash(f.Path)), l.path(v.ID, "source")); err != nil {
+		v.Print = print
+		if err := os.Rename(full, l.path(v.ID, "source")); err != nil {
 			_ = os.Remove(filepath.Join(l.dir, "videos", v.ID))
 			log.Printf("Adding %s: %v", f.Path, err)
 			trouble = errors.New("the server may not move " + name)
@@ -148,7 +177,7 @@ func (s *Server) importFiles(w http.ResponseWriter, r *http.Request, p Person) e
 		return trouble
 	}
 	l.tidyImport()
-	reply(w, http.StatusOK, map[string]any{"added": added})
+	reply(w, http.StatusOK, map[string]any{"added": added, "skipped": skipped})
 	return nil
 }
 

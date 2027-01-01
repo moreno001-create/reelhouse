@@ -48,7 +48,7 @@ func (l *Library) albumFor(a *Album, p Person) *Album {
 			c.Videos = append(c.Videos, id)
 		}
 	}
-	if len(c.Videos) == 0 && !a.manages(p) && (p.Guest || p.Kid || !a.Open) {
+	if len(c.Videos) == 0 && !a.manages(p) && (p.Guest || !a.Open) {
 		return nil
 	}
 	if p.Guest {

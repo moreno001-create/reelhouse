@@ -18,7 +18,6 @@ every device, and edit or delete it.
   API such as LM Studio or Ollama; `REELHOUSE_AI_MODEL` if it shouldn't be the first one listed). Nothing is sent elsewhere.
 - Series: names like "The Show S01E04" are recognized, and episodes are grouped by season and played in order. The opening that a season's episodes
   share is found by its sound, and can be skipped.
-- Kids: people an admin marks as a child see only the videos an admin allows, and their own.
 - A hidden section with a password of its own: until it's opened, its videos are in no list, search, album, news, storage page or link, for anyone,
   admins included. It locks after 30 minutes without use. Its files aren't encrypted on the drive.
 - Trimming, with the whole video kept until it's deleted; pictures along the timeline; keyboard shortcuts (press ?); stats for nerds (right-click the video, or press I): codecs, quality, dropped frames, connection and buffer.
@@ -37,7 +36,7 @@ every device, and edit or delete it.
 - The video plays on in a corner while browsing (each device can turn that off), or in a floating window (P); "Play on a TV" uses the browser's own AirPlay or Chromecast. The TV
   gets an address that works for 12 hours, as it can't sign in.
 - Smaller copies for slow connections are optional: an admin chooses for the site (Storage), whoever adds a video for that one.
-- Downloads in a smaller size, a warning for a file that's there already, a row with this day in earlier years, and a storage page.
+- Downloads in a smaller size, skipping files that are there already (exactly the same file, whatever its name), a row with this day in earlier years, and a storage page.
 - News of new videos, comments and finished conversions, also as notifications when the page is closed (Web Push, encrypted; they go through the
   browser's maker). It can be put on the home screen; on Android videos can then be sent to it from the share menu. These need https.
 - Admins can add many videos at once from the `import` folder in the data folder, each folder as an album.

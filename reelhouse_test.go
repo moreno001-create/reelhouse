@@ -168,7 +168,7 @@ func TestUploadGoesOn(t *testing.T) {
 	}
 	// A connection that breaks: what came in counts.
 	u := s.lib.Upload(id)
-	got, _, err := s.lib.Piece(u, int64(half), io.MultiReader(bytes.NewReader(b[half:half+100]), broken{}))
+	got, _, _, err := s.lib.Piece(u, Person{Name: u.Owner}, int64(half), io.MultiReader(bytes.NewReader(b[half:half+100]), broken{}))
 	if err == nil || got != int64(half+100) {
 		t.Fatal(got, err)
 	}
