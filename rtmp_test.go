@@ -31,10 +31,21 @@ func obsSite(t *testing.T, dir string) (*site, func()) {
 }
 
 // obsSend streams like OBS does, in real time.
+// obsClip sends a picture that was made before: 4K can't be made as fast as it's sent on every computer.
+func obsClip(t *testing.T, to, clip, seconds string) *exec.Cmd {
+	t.Helper()
+	return obsRun(t, "-v", "error", "-re", "-stream_loop", "-1", "-i", clip, "-t", seconds, "-c", "copy", "-f", "flv", to)
+}
+
 func obsSend(t *testing.T, to, size, seconds string, codec ...string) *exec.Cmd {
 	t.Helper()
 	a := append([]string{"-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=s=" + size + ":r=30", "-re", "-f", "lavfi", "-i", "sine", "-t", seconds}, codec...)
-	c := exec.Command("ffmpeg", append(a, "-c:a", "aac", "-f", "flv", to)...)
+	return obsRun(t, append(a, "-c:a", "aac", "-f", "flv", to)...)
+}
+
+func obsRun(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	c := exec.Command("ffmpeg", args...)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +99,11 @@ func TestOBS(t *testing.T) {
 	}
 
 	// 4K is passed on as it is, with 1080p next to it.
-	first := obsSend(t, got.Address+"/"+key, "3840x2160", "60", obsH264...)
+	clip := filepath.Join(t.TempDir(), "4k.mp4")
+	if err := os.WriteFile(clip, clipOf(t, "4k.mp4", append([]string{"-t", "2", "-vf", "scale=3840:2160", "-c:a", "aac"}, obsH264...)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := obsClip(t, got.Address+"/"+key, clip, "60")
 	wait(t, "live", func() bool { x := s.lives("bob"); return len(x) == 1 && x[0]["ready"] == true })
 	x := s.lives("bob")[0]
 	id := x["id"].(string)
@@ -119,10 +134,11 @@ func TestOBS(t *testing.T) {
 	}
 
 	// The line breaks: it goes on where it was when OBS is back.
+	time.Sleep(time.Second)
 	_ = first.Process.Kill()
 	_ = first.Wait()
 	time.Sleep(1500 * time.Millisecond)
-	if err := obsSend(t, got.Address+"/"+key, "3840x2160", "4", obsH264...).Wait(); err != nil {
+	if err := obsClip(t, got.Address+"/"+key, clip, "4").Wait(); err != nil {
 		t.Error("coming back:", err)
 	}
 	v := s.until(id, func(v Video) bool { return v.Status == Ready || v.Status == Failed })
