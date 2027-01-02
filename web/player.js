@@ -250,12 +250,21 @@ export class Player {
     this.opts.onplace?.(last ? this.video.duration : this.video.currentTime, last, played)
   }
 
+  // here keeps the sound and picture on this device, or lets them go to a TV. Only toTV allows that: a TV can't sign in, so
+  // it can't open the address this device uses. Without it, AirPlay that's still on would send it every next video. Turning
+  // it off is also the only way for a page to end AirPlay.
+  here(yes) {
+    this.video.disableRemotePlayback = yes
+    if (yes) this.video.setAttribute('x-webkit-airplay', 'deny'); else this.video.removeAttribute('x-webkit-airplay')
+  }
+
   // stop ends what plays, and lets go of its files.
   stop() {
+    this.here(true)
     if (this.v) this.told(this.video.ended)
     this.run?.abort()
     this.troubled = false; this.spot = 0
-    this.cancelNext()
+    this.cancelNext(); this.over.hidden = true
     this.hls?.destroy(); this.hls = null
     this.quality.replaceChildren(); this.quality.hidden = true
     this.v = null; this.going = null; this.used = false; this.away = false; this.better = null; this.original = false
@@ -287,8 +296,11 @@ export class Player {
     } }, 'Choose a TV')
     this.away = true
     this.goTo(new URL(url, location.href).href)
-    this.quality.replaceChildren(h('button', { type: 'button', onclick: () => this.again() }, 'Back to this device'), this.tv, this.nerds)
+    this.quality.replaceChildren(h('button', { type: 'button', class: 'main', onclick: () => this.again() }, 'Stop playing on the TV'), this.tv, this.nerds)
     video.remote?.addEventListener?.('disconnect', () => { if (this.away) this.again() }, { signal: run.signal, once: true })
+    video.addEventListener('error', () => {
+      if (this.away) over(h('p', { class: 'title' }, 'The TV can’t play it'), h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => this.again(undefined, this.spot, true) }, 'Play it on this device')))
+    }, { signal: run.signal })
     let was = false
     video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => { if (was && !video.webkitCurrentPlaybackTargetIsWireless) this.again(); was = video.webkitCurrentPlaybackTargetIsWireless }, { signal: run.signal })
     over(h('p', { class: 'title' }, 'Ready for a TV'), h('div', { class: 'row' }, cancel, choose))
@@ -313,7 +325,7 @@ export class Player {
     video.pause()
     video.removeAttribute('src')
     video.load()
-    video.disableRemotePlayback = false // hls.js turns it off; a file can go to a TV
+    this.here(!this.away)
     video.src = src
     const timer = late && setTimeout(() => { if (!signal.aborted) late() }, 15000)
     signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
@@ -428,7 +440,8 @@ export class Player {
     this.over.hidden = false
     this.timer = setInterval(() => { count.textContent = `${--left}`; if (left <= 0) go() }, 1000)
   }
-  cancelNext() { clearInterval(this.timer); if (!this.troubled) this.over.hidden = true }
+  // Only its own box is closed: another may be open, like the one to choose a TV.
+  cancelNext() { if (!this.timer) return; clearInterval(this.timer); this.timer = null; if (!this.troubled) this.over.hidden = true }
 
   // ---- controls of our own
 
