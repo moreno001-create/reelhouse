@@ -100,8 +100,16 @@ func (l *Library) everyone() []map[string]string {
 	return out
 }
 
-// SetPlace keeps how far someone is, and tells their other pages. nil forgets it.
-func (l *Library) SetPlace(p Person, id string, at *float64) error {
+func placeIn(v *Video, at float64) Place {
+	of := v.Result.Duration
+	x := Place{At: min(max(0, at), of), Of: of, When: time.Now()}
+	x.Done = of-x.At < max(3, min(30, of*0.04)) // the credits
+	return x
+}
+
+// SetPlace keeps how far someone is, and tells their other pages. nil forgets it. watched are the seconds that played
+// since the last time.
+func (l *Library) SetPlace(p Person, id string, at *float64, watched float64) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v := l.videos[id]
@@ -113,9 +121,12 @@ func (l *Library) SetPlace(p Person, id string, at *float64) error {
 	if at == nil {
 		delete(m.Places, id)
 	} else {
-		of := v.Result.Duration
-		x := Place{At: min(max(0, *at), of), Of: of, When: time.Now()}
-		x.Done = of-x.At < max(3, min(30, of*0.04)) // the credits
+		x := placeIn(v, *at)
+		var before *Place
+		if b, ok := m.Places[id]; ok {
+			before = &b
+		}
+		l.count(p, v, before, x.At, watched, x.Done)
 		m.Places[id] = x
 		news["place"] = x
 	}
@@ -131,14 +142,15 @@ func (l *Library) SetPlace(p Person, id string, at *float64) error {
 
 func (s *Server) place(w http.ResponseWriter, r *http.Request, p Person) error {
 	var at *float64
+	var watched float64
 	if r.Method != http.MethodDelete {
-		var in struct{ At float64 }
+		var in struct{ At, Watched float64 }
 		if err := read(w, r, &in); err != nil {
 			return err
 		}
-		at = &in.At
+		at, watched = &in.At, in.Watched
 	}
-	if err := s.lib.SetPlace(p, r.PathValue("id"), at); err != nil {
+	if err := s.lib.SetPlace(p, r.PathValue("id"), at, watched); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

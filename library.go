@@ -138,6 +138,9 @@ type Library struct {
 
 	looks    looks
 	troubles troubles
+	views    views
+	tvs      []*TV
+	asking   map[string]*asking // by their secrets
 
 	setMu    sync.Mutex // never held while waiting for mu
 	settings Settings
@@ -155,7 +158,7 @@ func newID() string { return strings.ToLower(rand.Text()[:12]) }
 
 func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 	l := &Library{dir: dir, threads: threads, minFree: minFree, videos: map[string]*Video{}, wake: make(chan struct{}, 1),
-		now: map[string]bool{}, clock: time.Now, looks: looks{of: map[string]look{}},
+		now: map[string]bool{}, clock: time.Now, asking: map[string]*asking{}, looks: looks{of: map[string]look{}},
 		stopping: map[string]context.CancelFunc{}, uploads: map[string]*Upload{}, streamWake: make(chan struct{}, 1), events: NewEvents(), checks: make(chan struct{}, 2),
 		albums: map[string]*Album{}, people: map[string]*Member{}, guesses: map[string]guesses{}, extraWake: make(chan struct{}, 1), spoken: map[string]spoken{},
 		rooms: map[string]*room{}, tv: map[string]tvPass{}, lives: map[string]*Live{}, ended: map[string]*Live{}, passes: map[string]*hiddenPass{}}
@@ -181,7 +184,7 @@ func OpenLibrary(dir string, threads int, minFree int64) (*Library, error) {
 		l.videos[v.ID] = &v
 	}
 	// Unreadable, they mustn't be written over: better to stop and say so.
-	for name, open := range map[string]func() error{"albums.json": l.openAlbums, "people.json": l.openPeople, "secret": l.openSecret, "push.key": l.openPushKey, "settings.json": l.openSettings} {
+	for name, open := range map[string]func() error{"albums.json": l.openAlbums, "people.json": l.openPeople, "secret": l.openSecret, "push.key": l.openPushKey, "settings.json": l.openSettings, "views.json": l.openViews, "tvs.json": l.openTVs} {
 		if err := open(); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -617,6 +620,7 @@ func (l *Library) Erase(id string) error {
 	if err := os.RemoveAll(filepath.Join(l.dir, "videos", id)); err != nil {
 		return err
 	}
+	l.forgetViews(l.videos[id])
 	delete(l.videos, id)
 	for _, a := range l.albums {
 		if slices.Contains(a.Videos, id) {
@@ -629,6 +633,12 @@ func (l *Library) Erase(id string) error {
 		if _, ok := m.Places[id]; ok {
 			delete(m.Places, id)
 			l.savePeople()
+		}
+	}
+	for _, t := range l.tvs {
+		if _, ok := t.Places[id]; ok {
+			delete(t.Places, id)
+			l.saveTVs()
 		}
 	}
 	l.spokenMu.Lock()
@@ -664,6 +674,7 @@ func (l *Library) sweepOnce(now time.Time) {
 	}
 	l.sweepUploads(now)
 	l.sweepSmall(now)
+	l.sweepViews()
 }
 
 func freeSpace(dir string) int64 {

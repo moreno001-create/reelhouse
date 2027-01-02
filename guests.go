@@ -269,11 +269,27 @@ func (s *Server) unlock(w http.ResponseWriter, r *http.Request, x shared) error 
 	return nil
 }
 
-// played counts a play through a link.
-func (s *Server) played(w http.ResponseWriter, _ *http.Request, x shared) error {
+// played counts a play through a link: once for the link, and for each of its videos.
+func (s *Server) played(w http.ResponseWriter, r *http.Request, x shared) error {
+	var in struct {
+		Video string
+		Again bool // the link's play was counted with another video
+	}
+	if r.ContentLength != 0 {
+		if err := read(w, r, &in); err != nil {
+			return err
+		}
+	}
 	l := s.lib
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if slices.ContainsFunc(x.Videos, func(v Video) bool { return v.ID == in.Video }) && l.videos[in.Video] != nil {
+		l.countLink(in.Video)
+	}
+	if in.Again {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
 	more := func(sh *Share) *Share { c := *sh; c.Plays++; return &c }
 	for _, v := range l.videos {
 		if v.Share != nil && v.Share.Token == x.Token {

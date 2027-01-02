@@ -4,6 +4,8 @@ import { Together } from './together.js'
 import * as more from './more.js'
 import * as groups from './groups.js'
 import { linePage, lineMoved, doublesPage } from './line.js'
+import { statisticsPage } from './views.js'
+import { tvsPage } from './tvs.js'
 import * as air from './live.js'
 
 const $ = id => document.getElementById(id)
@@ -533,9 +535,9 @@ function showNext() {
 }
 
 // keep tells the server how far this person is; guests' own browsers keep it.
-function keep(v, at, last) {
+function keep(v, at, last, watched) {
   if (me.guest) { if (last) localStorage.removeItem('at-' + v.id); else localStorage['at-' + v.id] = Math.floor(at); return }
-  api('PUT', `/api/videos/${v.id}/place`, { at }, true).catch(() => {})
+  api('PUT', `/api/videos/${v.id}/place`, { at, watched }, true).catch(() => {})
 }
 function begunAt(v) {
   const p = me.guest ? { at: Number(localStorage['at-' + v.id]) || 0 } : places.get(v.id)
@@ -570,7 +572,7 @@ function watch(v, album, t, room) {
   if (plays !== w.plays || !plays || (streams !== w.streams && (!w.player.used || w.streams))) {
     const same = plays === w.plays && w.player.v, at = same ? w.player.video.currentTime : 0 // the same video, played another way: go on there
     const on = same && !w.player.video.paused
-    if (plays) w.player.show(v, `/media/${v.id}`, { from: at || (room ? 0 : t || begunAt(v)), tv: me.guest ? null : async () => (await api('POST', `/api/videos/${v.id}/tv`)).url, start: clicked || on, ontrouble: me.guest ? null : x => api('POST', '/api/trouble', { video: v.id, ...x }).catch(() => {}), onplace: (at, last) => keep(v, at, last), next: () => following(w), help: keysHelp })
+    if (plays) w.player.show(v, `/media/${v.id}`, { from: at || (room ? 0 : t || begunAt(v)), tv: me.guest ? null : async () => (await api('POST', `/api/videos/${v.id}/tv`)).url, start: clicked || on, ontrouble: me.guest ? null : x => api('POST', '/api/trouble', { video: v.id, ...x }).catch(() => {}), onplace: (at, last, watched) => keep(v, at, last, watched), next: () => following(w), help: keysHelp })
     else {
       w.player.stop()
       w.screen.replaceChildren(h('p', {}, v.deleted ? 'This video is in the trash.' : v.status === 'failed' ? 'This video couldn’t be converted.' : 'It can be watched here as soon as it’s converted.'))
@@ -882,12 +884,14 @@ export function render() {
   if (on) { shutMini(); return air.livePage($('view'), on) }
   air.leaveLive()
   if (!me.guest && location.hash === '#/golive') return air.goLivePage($('view'))
+  if (!me.guest && location.hash === '#/tvs') return tvsPage($('view'))
   if (!me.guest && location.hash === '#/storage') return more.storagePage($('view'))
   if (!me.guest && location.hash === '#/highlights') return more.highlightsPage($('view'))
   if (location.hash === '#/hidden' && !me.guest) return groups.hiddenPage($('view'))
-  const [, apart, page] = location.hash.match(/^#\/(hidden\/)?(line|doubles)$/) || []
+  const [, apart, page] = location.hash.match(/^#\/(hidden\/)?(line|doubles|statistics)$/) || []
   if (page && !me.guest && apart && !hid?.open) { history.replaceState(null, '', '#/hidden'); return render() }
-  if (page && !me.guest) return (page === 'line' ? linePage : doublesPage)($('view'), !!apart)
+  if (page === 'statistics' && me.admin) return statisticsPage($('view'), !!apart)
+  if (page && page !== 'statistics' && !me.guest) return (page === 'line' ? linePage : doublesPage)($('view'), !!apart)
   const [, key, secret] = location.hash.match(/^#\/series\/([^/]+)(\/hidden)?$/) || []
   if (key) return groups.seriesPage($('view'), decodeURIComponent(key), !!secret)
   if (location.hash === '#/shared') { history.replaceState(null, '', '#/'); if (!me.guest) more.takeShared().then(f => f.length ? choose(f) : toast('That didn’t come through. Try sharing it again.')) }
@@ -898,7 +902,7 @@ export function render() {
 }
 
 // swap goes between the hidden section and the other videos while that's open.
-const inHidden = () => /^#\/(hidden(\/line|\/doubles)?|series\/[^/]+\/hidden)$/.test(location.hash) || !!videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden
+const inHidden = () => /^#\/(hidden(\/line|\/doubles|\/statistics)?|series\/[^/]+\/hidden)$/.test(location.hash) || !!videos.get(location.hash.match(/^#\/v\/([a-z0-9]+)/)?.[1])?.hidden
 function swap() { const e = $('swap'), there = inHidden(); e.hidden = !hid?.open; e.textContent = there ? 'All videos' : 'Hidden'; e.href = there ? '#/' : '#/hidden' }
 let wasHidden = false
 
@@ -915,7 +919,7 @@ export async function load() {
   for (const [id, p] of Object.entries(all.places || {})) places.set(id, p)
   if (mini && !videos.has(mini.id)) shutMini() // it was locked
   $('lock').hidden = !hid?.open; swap(); wasHidden = inHidden()
-  $('tohidden').hidden = !hid
+  $('tohidden').hidden = !hid; $('tostatistics').hidden = !me.admin
   const known = new Set([...uploads.values()].map(u => u.id))
   for (const u of all.uploads || []) if (!known.has(u.id)) uploads.set('n' + ++serial, { ...u, state: 'unfinished' })
   $('upload').hidden = $('more').hidden = $('bell').hidden = me.guest
@@ -937,7 +941,7 @@ function signedOut() {
 const signIn = () => { location.href = '/.homeport/signin?return=' + encodeURIComponent('/' + location.hash) }
 
 // refresh shows what changed, but leaves a page with fields someone may be filling in alone.
-function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/golive', '#/doubles', '#/hidden/doubles'].includes(location.hash)) render() }
+function refresh() { if (watching) showNext(); else if (!['#/storage', '#/highlights', '#/golive', '#/doubles', '#/hidden/doubles', '#/statistics', '#/hidden/statistics', '#/tvs'].includes(location.hash)) render() }
 
 let es
 // A browser may keep a page that's left for a while, and its line with it: over plain http there are only six.

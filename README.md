@@ -38,6 +38,12 @@ every device, and edit or delete it.
 - Smaller copies for slow connections are optional: an admin chooses for the site (Storage), whoever adds a video for that one.
 - The Conversions page shows the line: stop or start all at once, do one first, or keep the heavy work for the night.
 - The Duplicates page finds videos that are here twice, also the same film in another format or size (by its timeline pictures), and lets you choose which to keep.
+- An app for Android TV and Google TV (in `tv/`), for the remote: rows of videos and albums, going on where the TV was, search, subtitles, quality and
+  the next video by itself. A TV is let in with a code it shows, typed in under "Connect a TV", and sent away there. It gets the videos everyone may
+  watch. To build it: put `reelhouse.address=https://…` in `tv/local.properties` (or type the address on the TV), run `./gradlew assembleRelease` in
+  `tv/`, and put `app/build/outputs/apk/release/app-release.apk` on the TV with `adb install`.
+- Statistics for admins: time watched per day or week, the most watched videos, and the ones nobody has watched with the room they take. Without
+  names, and the hidden section's only while it's open.
 - When a video doesn't play, the player says what it knows and offers another way; admins see what it tried on the Storage page.
 - Downloads in a smaller size, skipping files that are there already (exactly the same file, whatever its name), a row with this day in earlier years, and a storage page.
 - News of new videos, comments and finished conversions, also as notifications when the page is closed (Web Push, encrypted; they go through the

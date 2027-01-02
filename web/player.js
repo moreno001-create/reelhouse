@@ -108,7 +108,7 @@ export class Player {
   }
 
   // show plays v. at is the start of its files' addresses: /media/ID, or /s/SECRET/ID. opts: from (seconds), start (play by
-  // itself, when the browser lets it), onplace(seconds, last), next() giving {title, go} or null.
+  // itself, when the browser lets it), onplace(seconds, last, watched: the seconds that played since the last time), next() giving {title, go} or null.
   show(v, at, opts = {}) {
     const before = this.seen
     this.stop()
@@ -125,7 +125,14 @@ export class Player {
     on('ended', () => { this.told(true); this.offerNext() })
     on('play', () => { this.cancelNext(); this.used = true })
     on('pause', () => this.told())
-    let last = 0
+    let last = 0, was = -1
+    this.played = 0
+    on('seeking', () => { was = -1 })
+    on('timeupdate', () => {
+      const on = video.currentTime - was // a jump isn't watched
+      if (was >= 0 && on > 0 && on < 5 * video.playbackRate) this.played += on / video.playbackRate
+      was = video.currentTime
+    })
     on('timeupdate', () => { if (Math.abs(video.currentTime - last) >= 10) { last = video.currentTime; this.told() } })
     this.watchOver()
     this.subtitles()
@@ -230,7 +237,12 @@ export class Player {
   begin() { if (this.video.paused && !this.video.ended) this.video.play().catch(() => {}) }
 
   // told says how far the viewer is, once they've really watched some of it.
-  told(last) { if (!this.going && this.used && this.v && this.video.duration) this.opts.onplace?.(last ? this.video.duration : this.video.currentTime, last) }
+  told(last) {
+    if (this.going || !this.used || !this.v || !this.video.duration) return
+    const played = Math.round(this.played * 10) / 10
+    this.played = 0
+    this.opts.onplace?.(last ? this.video.duration : this.video.currentTime, last, played)
+  }
 
   // stop ends what plays, and lets go of its files.
   stop() {

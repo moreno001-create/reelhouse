@@ -29,7 +29,7 @@ function show({ title, description, album, videos }) {
   if (!videos.length) return sorry(title, 'There are no videos in this album yet.')
   const screen = h('div', { class: 'screen' }), quality = h('div', { class: 'quality', hidden: true }), about = h('div', {}), next = h('aside', { class: 'next', 'aria-label': title, hidden: !album })
   const player = new Player(screen, quality)
-  let played = false
+  const played = new Set()
   view.replaceChildren(h('div', { class: 'watch' }, h('div', { class: 'part' }, screen, quality, about), next))
   const open = (i, start) => {
     const v = videos[i], key = 'at-' + v.id
@@ -42,7 +42,7 @@ function show({ title, description, album, videos }) {
     const from = Number(local.get(key)) || 0
     player.show(v, `${base}/${v.id}`, { start, from: from > 5 && from < v.result.duration - 10 ? from : 0, onplace: (at, last) => local.set(key, last ? null : Math.floor(at)),
       next: () => album && i + 1 < videos.length ? { title: videos[i + 1].title, go: () => open(i + 1, true) } : null })
-    player.video.addEventListener('playing', () => { if (!played) { played = true; post('/played').catch(() => {}) } }, { once: true })
+    player.video.addEventListener('playing', () => { if (!played.has(v.id)) { post('/played', { video: v.id, again: played.size > 0 }).catch(() => {}); played.add(v.id) } }, { once: true })
   }
   open(0, false)
   addEventListener('pagehide', () => player.told())
