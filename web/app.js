@@ -49,7 +49,7 @@ export function ago(d) {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`
   return new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
-const lines = i => Math.min(i.width, i.height) + 'p'
+const lines = qualityName
 const channels = n => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' })[n] || n + ' channels'
 export const hour = n => new Date(2000, 0, 1, n).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 const atNight = () => night ? `, between ${hour(night.from)} and ${hour(night.to)}` : ''

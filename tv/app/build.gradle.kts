@@ -12,8 +12,8 @@ android {
         applicationId = "app.reelhouse.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.1"
         buildConfigField("String", "ADDRESS", "\"${local.getProperty("reelhouse.address", "")}\"")
         manifestPlaceholders["cleartext"] = (findProperty("trial") != null).toString() // -Ptrial: the release, with a server on the developer's computer
     }

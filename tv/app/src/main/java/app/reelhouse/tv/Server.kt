@@ -10,6 +10,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class Problem(val code: Int, message: String) : IOException(message)
 
@@ -24,12 +25,12 @@ class Video(j: JSONObject) {
     val picture = j.optInt("picture")
     private val result = j.optJSONObject("result") ?: JSONObject()
     val duration = result.optDouble("duration", 0.0)
-    val height = minOf(result.optInt("width"), result.optInt("height"))
+    val size = size(result.optInt("width"), result.optInt("height"))
     val streams: String? = j.optJSONObject("streams")?.takeIf { it.optString("status") == "ready" }?.optString("version")?.ifEmpty { null }
     private val original = j.optJSONObject("original")
     val originalType: String? = original?.optString("type")
     val originalName = original?.let { o ->
-        listOf(size(minOf(o.optInt("width"), o.optInt("height"))), o.optString("video"), o.optString("hdr")).filter { it.isNotEmpty() }.joinToString(" ")
+        listOf(size(o.optInt("width"), o.optInt("height")), o.optString("video"), o.optString("hdr")).filter { it.isNotEmpty() }.joinToString(" ")
     } ?: ""
     val originalWidth = original?.optInt("width") ?: 0
     val originalHeight = original?.optInt("height") ?: 0
@@ -60,7 +61,13 @@ class Library(j: JSONObject) {
 }
 
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length()) { getJSONObject(it) }
-fun size(short: Int) = if (short >= 2000) "4K" else if (short > 0) "${short}p" else ""
+/** What a picture's size is called. A widescreen film has no black bars in it, so 1920×800 is 1080p by its width. */
+fun size(width: Int, height: Int): String {
+    val usual = listOf(240, 360, 480, 720, 1080, 1440, 2160)
+    val short = minOf(width, height)
+    val lines = if (short in usual) short else maxOf(short, maxOf(width, height) * 9 / 16).let { n -> usual.find { abs(it - n) <= it * 3 / 100 } ?: n }
+    return if (lines >= 2000) "4K" else if (lines > 0) "${lines}p" else ""
+}
 fun clock(seconds: Double): String {
     val s = (seconds + .25).toLong().coerceAtLeast(0)
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)

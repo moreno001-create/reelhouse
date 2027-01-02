@@ -1,5 +1,5 @@
 // Live: sending a camera or the screen, and watching someone who does.
-import { h, clock, playable } from './player.js'
+import { h, clock, playable, qualityName } from './player.js'
 import { api, attempt, toast, me, obs, lives, whoChoice, whoOf, confirmThen } from './app.js'
 
 const canFilm = () => !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder), canScreen = () => !!navigator.mediaDevices?.getDisplayMedia
@@ -218,7 +218,7 @@ export async function livePage(view, id) {
       if (seen !== w) return
       if (can?.efficient) hls.nextLevel = first; else first = -1
     }
-    if (hls.levels.length > 1) { size.replaceChildren(h('option', { value: '-1' }, 'Quality: automatic'), ...hls.levels.map((l, i) => h('option', { value: String(i) }, `${Math.min(l.width, l.height)}p`)).reverse()); size.hidden = false }
+    if (hls.levels.length > 1) { size.replaceChildren(h('option', { value: '-1' }, 'Quality: automatic'), ...hls.levels.map((l, i) => h('option', { value: String(i) }, qualityName(l))).reverse()); size.hidden = false }
     begin()
   })
   size.onchange = () => { hls.nextLevel = Number(size.value) }

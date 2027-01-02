@@ -143,7 +143,7 @@ class PlayerActivity : Activity() {
             val w = bar.width
             fun part(i: Int, ms: Long) { bar.getChildAt(i).apply { val n = if (of > 0) (w * ms.coerceIn(0, of) / of).toInt() else 0; if (layoutParams.width != n) { layoutParams.width = n; requestLayout() } } }
             part(0, player.bufferedPosition); part(1, at)
-            val now = player.videoSize.let { s -> size(minOf(s.width, s.height)) }
+            val now = player.videoSize.let { s -> size(s.width, s.height) }
             time.text = listOf((if (player.playWhenReady) "" else "Paused  ") + clock(at / 1000.0) + " / " + clock(of / 1000.0), now, if (from == From.ORIGINAL) "Original" else "").filter { it.isNotEmpty() }.joinToString("   ·   ")
         }
         val intro = video.intro
@@ -327,9 +327,9 @@ class PlayerActivity : Activity() {
         }
         for ((h, g, i) in tracks) {
             if (quality == h) now = items.size
-            items += size(h) to { quality = h; player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build() }
+            items += g.getTrackFormat(i).let { size(it.width, it.height) } to { quality = h; player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build() }
         }
-        if (video.streams == null) { if (from == From.FILE) now = items.size; items += size(video.height) to { play(From.FILE, at) } }
+        if (video.streams == null) { if (from == From.FILE) now = items.size; items += video.size to { play(From.FILE, at) } }
         if (playsOriginal()) { if (from == From.ORIGINAL) now = items.size; items += "Original (${video.originalName})" to { tried.clear(); play(From.ORIGINAL, at) } }
         choose("Quality", items.map { it.first }, now) { if (it != now) items[it].second() }
     }

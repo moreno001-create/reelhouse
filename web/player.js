@@ -21,7 +21,13 @@ export function clock(s) {
   const p = n => String(n).padStart(2, '0'), hrs = Math.floor(s / 3600), min = Math.floor(s / 60) % 60
   return hrs ? `${hrs}:${p(min)}:${p(s % 60)}` : `${min}:${p(s % 60)}`
 }
-export const qualityName = q => { const n = Math.min(q.width, q.height); return n >= 2160 ? '4K' : n + 'p' }
+// A widescreen film has no black bars in it, so 1920×800 is 1080p by its width.
+export const qualityName = q => {
+  const usual = [240, 360, 480, 720, 1080, 1440, 2160], short = Math.min(q.width, q.height)
+  const wide = Math.max(short, Math.floor(Math.max(q.width, q.height) * 9 / 16))
+  const n = usual.includes(short) ? short : usual.find(u => Math.abs(u - wide) <= u * .03) ?? wide
+  return n >= 2000 ? '4K' : n + 'p'
+}
 
 const store = { // a private window may refuse it
   get: k => { try { return localStorage.getItem(k) } catch { return null } },
@@ -327,8 +333,8 @@ export class Player {
     this.step('streams, ' + (pick || 'by itself')); this.tried.add(pick)
     const choice = this.choose(s.qualities.map(q => h('option', { value: q.file }, `${qualityName(q)} (${rate(q.bitrate)})`)), pick), auto = choice.options[0]
     const shown = () => {
-      const n = Math.min(video.videoWidth, video.videoHeight)
-      auto.textContent = n && !choice.value ? `Auto (now ${n >= 2160 ? '4K' : n + 'p'})` : 'Auto'
+      const now = { width: video.videoWidth, height: video.videoHeight }
+      auto.textContent = now.width && !choice.value ? `Auto (now ${qualityName(now)})` : 'Auto'
     }
     const giveUp = why => {
       if (signal.aborted) return

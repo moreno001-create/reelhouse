@@ -297,7 +297,7 @@ class MainActivity : Activity() {
             val g = h.itemView as ViewGroup
             val box = g.getChildAt(0) as FrameLayout
             Pictures.show(box.getChildAt(0) as ImageView, v)
-            (box.getChildAt(1) as TextView).text = listOf(if (v.height >= 2000) "4K" else "", clock(v.duration)).filter { it.isNotEmpty() }.joinToString(" · ")
+            (box.getChildAt(1) as TextView).text = listOf(v.size.takeIf { it == "4K" } ?: "", clock(v.duration)).filter { it.isNotEmpty() }.joinToString(" · ")
             val p = Server.library?.places?.get(v.id)
             val part = if (p == null || p.of <= 0) 0.0 else if (p.done) 1.0 else p.at / p.of
             (box.getChildAt(2).layoutParams as FrameLayout.LayoutParams).width = (dp(202) * part).toInt()
